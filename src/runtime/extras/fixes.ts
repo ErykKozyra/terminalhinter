@@ -37,7 +37,25 @@ const replaceWord = (command: string, index: number, word: string): string => {
   return words.map((w) => (/^\s+$/.test(w) || w === "" ? w : ++seen === index ? word : w)).join("");
 };
 
-type Context = { failure: Failure; words: string[]; commands: () => Iterable<string>; branches: () => Promise<string[]>; installed?: () => Set<string> };
+// a word of the line the command's spec does not know, with the names that fit in its place
+export type UnknownWord = { at: number; kind: "command" | "option"; path: string; names: string[] };
+
+type Context = {
+  failure: Failure;
+  words: string[];
+  commands: () => Iterable<string>;
+  branches: () => Promise<string[]>;
+  installed?: () => Set<string>;
+  unknownWords?: (words: string[]) => Promise<UnknownWord[]>;
+};
+
+// How tools say they do not know a word: unknown command "gte" (kubectl, gh, helm, pip, adb, brew, docker, go),
+// 'imgaes' is not a docker command, no such command: `biuld` (cargo), Unrecognized subcommand: biot (simctl, uv),
+// Invalid choice: 'ec22' (aws), Invalid operation (apt), Command "isntall" not found (yarn, pnpm), Script not found
+// (bun), no command named (terraform), and for options: unknown flag: --rmm, unrecognized option `--colr', invalid
+// option, unexpected argument '--relase' (cargo)
+const complaint =
+  /unknown (?:[\w-]+ )?(?:sub)?command|unrecognized (?:sub)?command|not an? [\w-]+ command|no such (?:sub)?command|no command named|invalid (?:choice|operation|option)|command "[^"]+" not found|script not found|unknown (?:flag|option)|unrecognized option|unexpected argument/i;
 type Rule = (c: Context) => Fix[] | Promise<Fix[]>;
 
 // Windows PowerShell breaks its error to the window with an indent, in the middle of a word too ("CommandN" and
@@ -96,6 +114,28 @@ const rules: Rule[] = [
     if (!match) return [];
     const index = words.indexOf(wanted);
     return index > 0 ? [{ command: replaceWord(failure.command, index, match), reason: `no script "${wanted}", there is ${match}` }] : [];
+  },
+  // kubectl gte pods, brew isntall, docker run --rmm: a word the tool says it does not know, with a near one in its
+  // place in the command's spec. The tool has to name the word, so an argument it failed on is never "fixed".
+  async ({ failure, words, unknownWords }) => {
+    // 127 and 9009: the shell found no such program at all (fish repeats the whole line in that message)
+    if (unknownWords == null || failure.exitCode === 127 || failure.exitCode === 9009) return [];
+    const complaints = lines(failure.output).filter((l) => complaint.test(l));
+    if (complaints.length === 0) return [];
+    for (const spot of await unknownWords(words)) {
+      // --nmae=web keeps its =web
+      const word = words[spot.at].replace(/=.*/, "");
+      if (!complaints.some((l) => l.includes(word.replace(/^-+/, "")))) continue;
+      const match = closest(word, spot.names);
+      if (match)
+        return [
+          {
+            command: replaceWord(failure.command, spot.at, match + words[spot.at].slice(word.length)),
+            reason: `"${word}" is not a ${spot.path} ${spot.kind}, ${match} is`,
+          },
+        ];
+    }
+    return [];
   },
   // mkdir: a/b: No such file or directory → mkdir -p
   ({ failure, words }) =>
@@ -181,13 +221,14 @@ export const findFixes = async (
   commands: () => Iterable<string>,
   branches: () => Promise<string[]>,
   installed?: () => Set<string>,
+  unknownWords?: (words: string[]) => Promise<UnknownWord[]>,
 ): Promise<Fix[]> => {
   const words = failure.command.trim().split(/\s+/);
   if (words.length === 0 || !words[0] || notFailures.has(failure.exitCode)) return [];
   const fixes: Fix[] = [];
   for (const rule of rules) {
     try {
-      fixes.push(...(await rule({ failure, words, commands, branches, installed })));
+      fixes.push(...(await rule({ failure, words, commands, branches, installed, unknownWords })));
     } catch {
       /* one broken rule does not stop the others */
     }

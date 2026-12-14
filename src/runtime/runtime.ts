@@ -31,7 +31,7 @@ import { riskOfEntry, riskOfLine, riskOfValue } from "./extras/risk.js";
 import { refreshGitAliases } from "./extras/git.js";
 import { describeRecent, recentCommands, rememberCommand } from "./extras/recent.js";
 import { loadSnippets, previewSnippet } from "./extras/snippets.js";
-import { findFixes, Failure } from "./extras/fixes.js";
+import { findFixes, Failure, UnknownWord } from "./extras/fixes.js";
 import { looksSecret, pathCommands, run as runProgram } from "./extras/util.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- recursive type, setting as any
@@ -628,6 +628,49 @@ const runCommand = async (token: CommandToken, cwd: string): Promise<SuggestionB
   };
 };
 
+// The words of a failed line its spec does not know, with what fits in their place: gte where kubectl's commands go in
+// `kubectl gte pods`, --rmm among the options of docker run. After sudo and the like, the command it runs counts.
+const unknownWords = async (words: string[]): Promise<UnknownWord[]> => {
+  const found: UnknownWord[] = [];
+  const names = (o: Fig.Option | Fig.Subcommand) => (Array.isArray(o.name) ? o.name : [o.name]);
+  const specOf = async (word: string) => getSubcommand(await loadSpec([{ token: word, tokenLength: word.length, complete: true, isOption: false }]));
+  let node = await specOf(words[0]);
+  let path = [words[0]];
+  let persistent: Fig.Option[] = [];
+  for (let i = 1; node != null && i < words.length; i++) {
+    const word = words[i];
+    if (word === "--") break;
+    if (word.startsWith("-")) {
+      const flag = word.replace(/=.*/, "");
+      const options = [...persistent, ...(node.options ?? [])];
+      const option = options.find((o) => names(o).includes(flag));
+      if (option == null && /^--\w[\w-]{2,}$/.test(flag))
+        found.push({ at: i, kind: "option", path: path.join(" "), names: options.filter((o) => !o.hidden).flatMap(names) });
+      else if (flag === word && getArgs(option?.args).some((a) => !a.isOptional)) i++;
+      continue;
+    }
+    const sub = await genSubcommand(word, node);
+    // sudo systemctl: a command of its own (yarn's scripts are marked the same way, so only a word with a spec)
+    const command = sub == null && getArgs(node.args)[0]?.isCommand ? await specOf(word) : undefined;
+    if (sub != null) {
+      persistent = getPersistentOptions(persistent, node.options);
+      node = sub;
+      path.push(word);
+    } else if (command != null) {
+      node = command;
+      path = [word];
+      persistent = [];
+    } else {
+      const commands = (node.subcommands ?? []).filter((s) => !s.hidden).flatMap(names);
+      // an argument: the options after it still belong to this command
+      if (commands.length === 0) continue;
+      found.push({ at: i, kind: "command", path: path.join(" "), names: commands });
+      break;
+    }
+  }
+  return found;
+};
+
 // Fixes for a command that just failed, as list entries that put the fixed command on the line.
 export const getFixes = async (failure: Failure): Promise<SuggestionBlob | undefined> => {
   // what you have (the programs on PATH and your aliases) comes before a name that only has a spec, and a program
@@ -639,7 +682,7 @@ export const getFixes = async (failure: Failure): Promise<SuggestionBlob | undef
       .split("\n")
       .filter(Boolean)
       .map((b) => b.replace(/^origin\//, ""));
-  const fixes = await findFixes(failure, commands, branches, installed);
+  const fixes = await findFixes(failure, commands, branches, installed, unknownWords);
   if (fixes.length === 0) return;
   return {
     mode: "fix",

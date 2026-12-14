@@ -67,6 +67,26 @@
       wait: 800
       list_has: "feature/login"
 
+- name: a subcommand the tool does not know gets the near one from its spec
+  skip_shells: [cmd]
+  steps:
+    - type: "npm tset<ENTER>"
+      wait: 2500
+      timeout: 6000
+      list_has: "npm test"
+    - key: TAB
+      expect_line_starts: "npm test"
+    - key: ENTER
+      expect_ran: "npm test"
+
+- name: an option the tool does not know gets the near one from its spec
+  skip_shells: [cmd]
+  steps:
+    # not run: git commit --amend would open an editor
+    - type: "git commit --amned<ENTER>"
+      wait: 800
+      list_has: "git commit --amend"
+
 - name: a port in use offers to stop the process
   skip_shells: [cmd]
   min_cols: 60

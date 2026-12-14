@@ -64,7 +64,8 @@ nushell and xonsh come from the upstream project and are not tested.
 
 ### When something goes wrong
 
-- **It offers the fix for the command that just failed.** A typo (`gti` → `git`), a missing upstream branch, a
+- **It offers the fix for the command that just failed.** A typo (`gti` → `git`), a subcommand or option the tool
+  does not know (`kubectl gte pods` gets `get`, `docker run --rmm` gets `--rm`), a missing upstream branch, a
   branch or script with a near name, a folder that needs `-p`, a port that is taken. Tab puts it on the line;
   nothing runs by itself.
 - **Ctrl+G explains a line before you run it**: every word with what it means, through pipes, `&&`, redirects and

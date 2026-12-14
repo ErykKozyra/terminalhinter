@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { findFixes, portInUse } from "../../runtime/extras/fixes.js";
+import { getFixes } from "../../runtime/runtime.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "thint-fixes-"));
 fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { build: "tsc", dev: "vite", test: "jest", lint: "eslint .", "dev:web": "x" } }));
@@ -198,6 +199,120 @@ describe("package scripts", () => {
     const fixes = await findFixes({ command: "npm run biuld", exitCode: 1, output: 'npm error Missing script: "biuld"', cwd: broken }, () => [], branches);
     expect(fixes).toEqual([]);
     fs.rmSync(broken, { recursive: true });
+  });
+});
+
+// a subcommand or option the tool says it does not know, with the near one from the command's spec; the messages and
+// exit codes are the tools' own
+const unknownWords: [string, string, number, string, string][] = [
+  ["kubectl", "kubectl gte pods", 1, 'error: unknown command "gte" for "kubectl"\n\nDid you mean this?\n\tget\n', "kubectl get pods"],
+  ["kubectl, after an option and its value", "kubectl -n default gte pods", 1, 'error: unknown command "gte" for "kubectl"', "kubectl -n default get pods"],
+  [
+    "kubectl option",
+    "kubectl get pods --all-namespace",
+    1,
+    "error: unknown flag: --all-namespace\nSee 'kubectl get --help' for usage.",
+    "kubectl get pods --all-namespaces",
+  ],
+  ["docker", "docker imgaes", 1, "docker: unknown command: docker imgaes\n\nRun 'docker --help' for more information", "docker images"],
+  [
+    "docker compose, from the spec it loads",
+    "docker compose upp -d",
+    1,
+    "Run 'docker compose COMMAND --help' for more information on a command.\nunknown docker command: \"compose upp\"",
+    "docker compose up -d",
+  ],
+  ["docker option", "docker run --rmm alpine", 125, "unknown flag: --rmm\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]", "docker run --rm alpine"],
+  ["an option keeps its =value", "docker run --nmae=web nginx", 125, "unknown flag: --nmae", "docker run --name=web nginx"],
+  ["brew", "brew isntall wget", 1, "Error: Invalid usage: Unknown command: brew isntall\nDid you mean install?", "brew install wget"],
+  ["brew option", "brew install --forec wget", 1, "Error: invalid option: --forec\nDid you mean?  force", "brew install --force wget"],
+  ["gh, two levels down", "gh pr chekcout 12", 1, 'unknown command "chekcout" for "gh pr"\n\nDid you mean this?\n\tcheckout', "gh pr checkout 12"],
+  ["gh option", "gh pr list --stat open", 1, "unknown flag: --stat", "gh pr list --state open"],
+  ["helm", "helm isntall web ./chart", 1, 'Error: unknown command "isntall" for "helm"\n\nDid you mean this?\n\tinstall', "helm install web ./chart"],
+  ["pip", "pip3 isntall requests", 1, 'ERROR: unknown command "isntall" - maybe you meant "install"', "pip3 install requests"],
+  [
+    "aws",
+    "aws ec22 describe-instances",
+    252,
+    "aws: error: argument command: Invalid choice, valid choices are:\n\nInvalid choice: 'ec22', maybe you meant:\n\n  * ec2",
+    "aws ec2 describe-instances",
+  ],
+  ["adb", "adb devcies", 1, "adb: unknown command devcies", "adb devices"],
+  [
+    "xcrun simctl",
+    "xcrun simctl biot X",
+    1,
+    "Unrecognized subcommand: biot\nusage: simctl [--set <path>] [--profiles <path>] <subcommand> ...",
+    "xcrun simctl boot X",
+  ],
+  [
+    "git option",
+    "git commit --amned",
+    129,
+    "error: unknown option `amned'\nusage: git commit [-a | --interactive | --patch] [-s] [-v] [-u[<mode>]] [--amend]",
+    "git commit --amend",
+  ],
+  ["ls option", "ls --colr", 1, "ls: unrecognized option `--colr'\nusage: ls [-@ABCFGHILOPRSTUWXabcdefghiklmnopqrstuvwxy1%,] [--color=when]", "ls --color"],
+  ["yarn", "yarn isntall", 1, 'yarn run v1.22.18\nerror Command "isntall" not found.', "yarn install"],
+  ["pnpm", "pnpm isntall", 1, 'Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\n\n  × Command "isntall" not found', "pnpm install"],
+  ["cargo", "cargo biuld --release", 101, "error: no such command: `biuld`\n\n\tDid you mean `build`?", "cargo build --release"],
+  [
+    "cargo option",
+    "cargo build --relase",
+    1,
+    "error: unexpected argument '--relase' found\n\n  tip: a similar argument exists: '--release'",
+    "cargo build --release",
+  ],
+  ["docker before 28", "docker imgaes", 1, "docker: 'imgaes' is not a docker command.\nSee 'docker --help'", "docker images"],
+  ["bun", "bun isntall", 1, 'error: Script not found "isntall"', "bun install"],
+  ["go", "go biuld ./...", 2, "go biuld: unknown command\nRun 'go help' for usage.", "go build ./..."],
+  ["uv", "uv snyc", 2, "error: unrecognized subcommand 'snyc'\n\n  tip: a similar subcommand exists: 'sync'", "uv sync"],
+  ["terraform", "terraform plna", 1, 'Terraform has no command named "plna". Did you mean "plan"?', "terraform plan"],
+  ["apt", "apt isntall htop", 100, "E: Invalid operation isntall", "apt install htop"],
+  ["under sudo", "sudo systemctl staus nginx", 1, "Unknown command verb 'staus'.", "sudo systemctl status nginx"],
+];
+
+// the tool did not name the word, or there is nothing near it
+const notNamed: [string, string, number, string][] = [
+  ["the tool is not installed", "kubectl gte pods", 127, "zsh: command not found: kubectl"],
+  ["fish shows the whole line when the tool is not installed", "kubectl gte pods", 127, "fish: Unknown command: kubectl\nfish:\nkubectl gte pods\n^~~~~~^"],
+  ["an argument", "docker run imgae", 125, "Unable to find image 'imgae:latest' locally\ndocker: Error response from daemon: pull access denied for imgae"],
+  [
+    "a script whose tool complains about another word",
+    "yarn lint",
+    2,
+    "yarn run v1.22.22\n$ eslint --ext .ts src\nInvalid option '--ext' - perhaps you meant '-c'?\nerror Command failed with exit code 2.",
+  ],
+  ["a resource, not a subcommand", "kubectl get psd", 1, 'error: the server doesn\'t have a resource type "psd"'],
+  ["nothing near", "kubectl zzzzzz", 1, 'error: unknown command "zzzzzz" for "kubectl"'],
+  ["uv has no install of its own", "uv isntall", 2, "error: unrecognized subcommand 'isntall'"],
+  // the program cargo started complains, and --release is cargo's, not the program's
+  ["the words after -- belong to the program", "cargo run -- --relase", 2, "error: unexpected argument '--relase' found"],
+];
+
+const specFixes = async (command: string, exitCode: number, output: string) =>
+  (await getFixes({ command, exitCode, output, cwd: dir }))?.suggestions.map((s) => s.name) ?? [];
+
+describe("a subcommand or option the tool does not know", () => {
+  test.each(unknownWords)(
+    "%s: %s",
+    async (_tool, command, code, output, expected) => {
+      expect((await specFixes(command, code, output))[0]).toBe(expected);
+    },
+    30_000,
+  );
+  test.each(notNamed)(
+    "no fix: %s",
+    async (_name, command, code, output) => {
+      expect(await specFixes(command, code, output)).toEqual([]);
+    },
+    30_000,
+  );
+  test("says which command has no such word", async () => {
+    const blob = await getFixes({ command: "gh pr chekcout 12", exitCode: 1, output: 'unknown command "chekcout" for "gh pr"', cwd: dir });
+    expect(blob?.suggestions[0].description).toBe('"chekcout" is not a gh pr command, checkout is');
+    const option = await getFixes({ command: "docker run --rmm alpine", exitCode: 125, output: "unknown flag: --rmm", cwd: dir });
+    expect(option?.suggestions[0].description).toBe('"--rmm" is not a docker run option, --rm is');
   });
 });
 
