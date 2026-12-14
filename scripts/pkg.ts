@@ -94,7 +94,10 @@ const downloadNodeBinary = async (): Promise<string> => {
   await verifySha256(archivePath);
 
   if (process.platform === "win32") {
-    execSync(`unzip -o "${archivePath}" -d "${PKG_DIR}"`, { stdio: "inherit" });
+    // the tar Windows comes with (bsdtar) reads zip files; the runner images dropped unzip, and Git's own tar on PATH
+    // reads no zip, hence the full path
+    const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+    execSync(`"${tar}" -xf "${archivePath}" -C "${PKG_DIR}"`, { stdio: "inherit" });
   } else {
     execSync(`tar -xzf "${archivePath}" -C "${PKG_DIR}"`, { stdio: "inherit" });
   }
