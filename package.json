@@ -49,17 +49,13 @@
     "@xterm/headless": "^6.0.0",
     "ajv": "^8.12.0",
     "ansi-escapes": "^6.2.0",
-    "ansi-styles": "^6.2.1",
     "chalk": "^5.3.0",
     "color-convert": "^2.0.1",
     "commander": "^11.0.0",
     "find-process": "^1.4.7",
     "node-pty": "1.2.0-beta.8",
-    "strip-ansi": "^7.1.0",
     "toml": "^3.0.0",
-    "uuid": "^11.1.0",
     "which": "^4.0.0",
-    "wrap-ansi": "^8.1.0",
     "yaml": "2.9.0"
   },
   "devDependencies": {

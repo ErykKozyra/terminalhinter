@@ -23,17 +23,17 @@ const SEA_BLOB_PATH = path.join(PKG_DIR, "sea-prep.blob");
 const PLATFORM_ARCH = `${process.platform}-${process.arch}`;
 const BINARY_NAME = process.platform === "win32" ? `terminalhinter-${PLATFORM_ARCH}.exe` : `terminalhinter-${PLATFORM_ARCH}`;
 const BINARY_PATH = path.join(PKG_DIR, BINARY_NAME);
-const NODE_VERSION = "22.21.1";
+const NODE_VERSION = "22.24.0";
 const ASSET_PATH_SEP = "____";
 
 /** SHA-256 checksums for Node.js binaries from https://nodejs.org/dist/vX.X.X/SHASUMS256.txt */
 const NODE_SHASUMS: Record<string, string> = {
-  "node-v22.21.1-darwin-arm64.tar.gz": "c170d6554fba83d41d25a76cdbad85487c077e51fa73519e41ac885aa429d8af",
-  "node-v22.21.1-darwin-x64.tar.gz": "8e3dc89614debe66c2a6ad2313a1adb06eb37db6cd6c40d7de6f7d987f7d1afd",
-  "node-v22.21.1-linux-arm64.tar.gz": "c86830dedf77f8941faa6c5a9c863bdfdd1927a336a46943decc06a38f80bfb2",
-  "node-v22.21.1-linux-x64.tar.gz": "219a152ea859861d75adea578bdec3dce8143853c13c5187f40c40e77b0143b2",
-  "node-v22.21.1-win-arm64.zip": "b9d7faacd0b540b8b46640dbc8f56f4205ff63b79dec700d4f03d36591b0318f",
-  "node-v22.21.1-win-x64.zip": "3c624e9fbe07e3217552ec52a0f84e2bdc2e6ffa7348f3fdfb9fbf8f42e23fcf",
+  "node-v22.24.0-darwin-arm64.tar.gz": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+  "node-v22.24.0-darwin-x64.tar.gz": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741",
+  "node-v22.24.0-linux-arm64.tar.gz": "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85",
+  "node-v22.24.0-linux-x64.tar.gz": "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463",
+  "node-v22.24.0-win-arm64.zip": "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61",
+  "node-v22.24.0-win-x64.zip": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
 };
 
 const getNodePtyPath = (): string => path.dirname(require.resolve("node-pty"));
