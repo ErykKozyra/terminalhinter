@@ -14,6 +14,9 @@ import path from "node:path";
 // kilobytes inside the output got printed as text by GNU screen around thint.
 
 let reported: NodeJS.ProcessEnv | undefined;
+// the aliases and functions of the shell, in the same report under a name no variable can have
+const commandsEntry = ":commands";
+let shellCommands = new Set<string>();
 
 // separates the variables in the file: a NUL cannot be held by bash, this byte practically never appears in a value
 export const shellEnvSeparator = "\x1e";
@@ -24,7 +27,7 @@ export const parseShellEnv = (payload: string, platform: NodeJS.Platform = proce
   const env: NodeJS.ProcessEnv = {};
   for (const entry of payload.split(shellEnvSeparator)) {
     const at = entry.indexOf("=");
-    if (at <= 0) continue;
+    if (at <= 0 || entry.startsWith(":")) continue;
     env[entry.slice(0, at)] = entry.slice(at + 1);
   }
   // a report without PATH is broken or cut short: keep the environment as it was rather than lose the programs
@@ -46,8 +49,21 @@ export const setShellEnv = (env: NodeJS.ProcessEnv | undefined) => {
 // what a command run for the list gets: the shell's environment once it reported one, terminalhinter's own before that
 export const commandEnv = (): NodeJS.ProcessEnv => reported ?? process.env;
 
+export const parseShellCommands = (payload: string): string[] =>
+  payload
+    .split(shellEnvSeparator)
+    .find((entry) => entry.startsWith(`${commandsEntry}=`))
+    ?.slice(commandsEntry.length + 1)
+    .split(/\s+/)
+    .filter(Boolean) ?? [];
+
+// PowerShell runs gci and GCI alike
+export const isShellCommand = (word: string, ignoreCase = false): boolean =>
+  shellCommands.has(word) || (ignoreCase && [...shellCommands].some((name) => name.toLowerCase() === word.toLowerCase()));
+
 export const resetShellEnv = () => {
   reported = undefined;
+  shellCommands = new Set();
 };
 
 // The file the shell writes its variables to: in a folder only this user can open, removed when terminalhinter exits.
@@ -74,9 +90,10 @@ export const readShellEnvFile = (file: string | undefined) => {
   if (file == null) return;
   try {
     const report = fs.readFileSync(file, "utf8");
+    setShellEnv(parseShellEnv(report));
+    shellCommands = new Set(parseShellCommands(report));
     // read once, then empty: keys and tokens from the environment do not lie on the disk for the rest of the session
     fs.truncateSync(file);
-    setShellEnv(parseShellEnv(report));
   } catch {
     // a report that cannot be read leaves the last good one in place
   }

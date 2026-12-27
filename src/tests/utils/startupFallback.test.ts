@@ -55,37 +55,43 @@ const startTab = (program: string, home: string) =>
 
 const describeShells = shells.length > 0 ? describe.each(shells) : describe.skip.each([{ shell: Shell.Zsh, program: "zsh", rc: ".zshrc" }]);
 
+// its own code, a program that is not for this system or cannot be run, and one that was killed
+const couldNotStart = [startupFailedExitCode, 126, 127, 137];
+// the code matters: Terminal.app keeps a window that ended with an error open, VS Code shows a warning
+const ended = [0, 1, 130];
+
 describeShells("$program startup lines", ({ shell, program, rc }) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), `thint-start-${program}-`));
-  const launcher = path.join(home, "fake-thint");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `thint-start-${program}-`));
+  const tabs = new Map<number, Awaited<ReturnType<typeof startTab>>>();
 
-  const setup = (exitCode: number) => {
-    fs.writeFileSync(launcher, `#!/bin/sh\necho launched\nexit ${exitCode}\n`, { mode: 0o755 });
-    fs.writeFileSync(path.join(home, rc), `${getShellConfig(shell, launcher)}\necho rest-of-the-config\n`);
-  };
+  // every tab with a home of its own, all at the same time: each takes three seconds
+  beforeAll(async () => {
+    await Promise.all(
+      [...couldNotStart, ...ended].map(async (code) => {
+        const home = path.join(root, String(code));
+        const launcher = path.join(home, "fake-thint");
+        fs.mkdirSync(home);
+        fs.writeFileSync(launcher, `#!/bin/sh\necho launched\nexit ${code}\n`, { mode: 0o755 });
+        fs.writeFileSync(path.join(home, rc), `${getShellConfig(shell, launcher)}\necho rest-of-the-config\n`);
+        tabs.set(code, await startTab(program, home));
+      }),
+    );
+  }, 20_000);
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
-  afterAll(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
-
-  test("thint that could not start leaves a working shell", async () => {
-    setup(startupFailedExitCode);
-    const { output, exited } = await startTab(program, home);
+  test.each(couldNotStart)("thint that could not start (%i) leaves a working shell", (code) => {
+    const { output, exited } = tabs.get(code)!;
     expect(output).toContain("launched");
     expect(output).toContain("rest-of-the-config");
     expect(output).toContain("still-42");
     expect(exited).toBe(false);
-  }, 10_000);
+  });
 
-  // the code matters: Terminal.app keeps a window that ended with an error open, VS Code shows a warning
-  test.each([0, 1, 130])(
-    "a session that ended with %i closes the tab with that code",
-    async (ended) => {
-      setup(ended);
-      const { output, exited, code } = await startTab(program, home);
-      expect(output).toContain("launched");
-      expect(output).not.toContain("still-42");
-      expect(exited).toBe(true);
-      expect(code).toBe(ended);
-    },
-    10_000,
-  );
+  test.each(ended)("a session that ended with %i closes the tab with that code", (code) => {
+    const { output, exited, code: tabCode } = tabs.get(code)!;
+    expect(output).toContain("launched");
+    expect(output).not.toContain("still-42");
+    expect(exited).toBe(true);
+    expect(tabCode).toBe(code);
+  });
 });

@@ -40,12 +40,11 @@ export const supportedShells = [
 export const initSupportedShells = supportedShells.filter((shell) => shell != Shell.Cmd);
 export const aliasSupportedShells = [Shell.Bash, Shell.Zsh];
 
-export const userZdotdir = process.env?.ZDOTDIR ?? os.homedir() ?? `~`;
-
 // the folder zsh takes its startup files from in this session: a new one with a name of its own, open to this user only
 let zdotdir: string | undefined;
 export const getZdotdir = (): string => {
   if (zdotdir == null) {
+    fs.mkdirSync(os.tmpdir(), { recursive: true });
     const created = fs.mkdtempSync(path.join(os.tmpdir(), "thint-zsh-"));
     process.once("exit", () => fs.rmSync(created, { recursive: true, force: true }));
     zdotdir = created;
@@ -157,7 +156,6 @@ export const setupZshDotfiles = async () => {
   await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-rc.zsh"), path.join(dir, ".zshrc"), { force: true });
   await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-profile.zsh"), path.join(dir, ".zprofile"), { force: true });
   await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-env.zsh"), path.join(dir, ".zshenv"), { force: true });
-  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-login.zsh"), path.join(dir, ".zlogin"), { force: true });
 };
 
 type ProcessInfo = { name: string; ppid?: number; cmd?: string };
@@ -287,8 +285,11 @@ export const addPathSeparator = (dir: string, shell: Shell) => {
 };
 
 export const getPathDirname = (dir: string, shell: Shell) => {
-  const pathSep = getPathSeparator(shell);
-  return dir.endsWith(pathSep) || path.dirname(dir) == "." ? dir : addPathSeparator(path.dirname(dir), shell);
+  if (dir.endsWith(getPathSeparator(shell))) return dir;
+  const parent = path.dirname(dir);
+  if (parent !== ".") return addPathSeparator(parent, shell);
+  // the ./ somebody typed stays: go build ./cmd is a folder here, go build cmd a package, cat ./-n no option
+  return /^\.[\\/]/.test(dir) ? addPathSeparator(".", shell) : dir;
 };
 
 export const endsWithPathSeparator = (dir: string, shell: Shell) => {
@@ -339,6 +340,12 @@ export const getShellSourceCommand = (shell: Shell, initFilePath?: string): stri
 // thint exits with this when it could not start the session (its files missing, a folder it cannot write): the
 // startup lines then let the shell start normally instead of closing the new tab
 export const startupFailedExitCode = 86;
+// Right after the start these are the system's codes: it could not run the program (126, "bad CPU type" on a Mac moved
+// from an Intel one) or ended it with a signal (137). They count as a failed start, or every new tab closed at once.
+const couldNotRun = `
+    case $__is_code in
+      126|127|13[2-9]) (( SECONDS - __is_start > 1 )) || __is_code=${startupFailedExitCode} ;;
+    esac`;
 
 // `binary` is the file the launcher was linked from. When an update replaced it (npm writes a new file, the link
 // keeps the old one), the new tab starts the new binary instead, which unpacks its files and links the launcher again.
@@ -359,15 +366,15 @@ export const getShellConfig = (shell: Shell, launcher?: string, binary?: string)
       // The tab ends with the code of the shell inside. That one has saved the history and the session Terminal.app
       // restores, and has run .zlogout; the shell that ends here has nothing of its own to save.
       return `${ownTerminal}
-if [[ -n "\${ISTERM}" && -n "\${ISTERM_TTY}" && -t 0 && -t 1 ]]; then
-  if [[ "\${TTY}" != "\${ISTERM_TTY}" ]] || ! kill -0 "\${ISTERM_PID}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
+if [[ -n "\${ISTERM:-}" && -n "\${ISTERM_TTY:-}" && -t 0 && -t 1 ]]; then
+  if [[ "\${TTY}" != "\${ISTERM_TTY:-}" ]] || ! kill -0 "\${ISTERM_PID:-}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
 fi
-if [[ -z "\${ISTERM}" && $- = *i* && \${+ZSH_EXECUTION_STRING} -eq 0 && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
+if [[ -z "\${ISTERM:-}" && $- = *i* && \${+ZSH_EXECUTION_STRING} -eq 0 && -z "\${VSCODE_RESOLVING_ENVIRONMENT:-}" ]]; then
   __is_launcher=${launcherPath}${updated}
-  [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null)
+  [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null) || :
   if [[ -n "$__is_launcher" ]]; then
-    if [[ -o login ]]; then "$__is_launcher" -s zsh --login; else "$__is_launcher" -s zsh; fi
-    __is_code=$?
+    __is_start=$SECONDS __is_code=0
+    if [[ -o login ]]; then "$__is_launcher" -s zsh --login; else "$__is_launcher" -s zsh; fi || __is_code=$?${couldNotRun}
     if (( __is_code != ${startupFailedExitCode} )); then
       unset HISTFILE SHELL_SESSION_FILE
       setopt no_rcs
@@ -377,15 +384,15 @@ if [[ -z "\${ISTERM}" && $- = *i* && \${+ZSH_EXECUTION_STRING} -eq 0 && -z "\${V
 fi`;
     case Shell.Bash:
       return `${ownTerminal}
-if [[ -n "\${ISTERM}" && -n "\${ISTERM_TTY}" && -t 0 && -t 1 ]]; then
-  if [[ "$(tty)" != "\${ISTERM_TTY}" ]] || ! kill -0 "\${ISTERM_PID}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
+if [[ -n "\${ISTERM:-}" && -n "\${ISTERM_TTY:-}" && -t 0 && -t 1 ]]; then
+  if [[ "$(tty)" != "\${ISTERM_TTY:-}" ]] || ! kill -0 "\${ISTERM_PID:-}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
 fi
-if [[ -z "\${ISTERM}" && $- = *i* && $- != *c* && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
+if [[ -z "\${ISTERM:-}" && $- = *i* && $- != *c* && -z "\${VSCODE_RESOLVING_ENVIRONMENT:-}" ]]; then
   __is_launcher=${launcherPath}${updated}
-  [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null)
+  [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null) || :
   if [[ -n "$__is_launcher" ]]; then
-    if shopt -q login_shell; then "$__is_launcher" -s bash --login; else "$__is_launcher" -s bash; fi
-    __is_code=$?
+    __is_start=$SECONDS __is_code=0
+    if shopt -q login_shell; then "$__is_launcher" -s bash --login; else "$__is_launcher" -s bash; fi || __is_code=$?${couldNotRun}
     if [[ $__is_code -ne ${startupFailedExitCode} ]]; then
       unset HISTFILE SHELL_SESSION_FILE
       exit $__is_code
@@ -398,16 +405,19 @@ fi`;
       // shortened, as PowerShell takes them) is not one to start the list in: powershell /c of another program hung in
       // a hidden thint
       return `${ownTerminal}
-if ($env:ISTERM -and $PSVersionTable.Platform -eq 'Unix' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+if ($env:ISTERM -and $PSVersionTable['Platform'] -eq 'Unix' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
   if (-not $env:ISTERM_TTY) { $env:ISTERM_TTY = tty }
   elseif ($env:ISTERM_TTY -ne (tty) -or -not (Get-Process -Id $env:ISTERM_PID -ErrorAction SilentlyContinue)) { $env:ISTERM = $null; $env:ISTERM_TTY = $null }
 }
-$__IsCommandFlag = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/](c|co|com|comm|comma|comman|command|e|ec|en|enc\\w*|f|fi|fil|file|noni\\w*)$' }).Count -gt 0
-$__IsNoExitFlag = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/]noe\\w*$' }).Count -gt 0
+$__IsCommandFlag = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/](c|co|com|comm|comma|comman|command|e|ec|en|enc\\w*|f|fi|fil|file|noni\\w*)$' }).Count -gt 0
+$__IsNoExitFlag = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/]noe\\w*$' }).Count -gt 0
 $__IsInteractive = -not $__IsCommandFlag -or ($__IsCommandFlag -and $__IsNoExitFlag)
 if ([string]::IsNullOrEmpty($env:ISTERM) -and [Environment]::UserInteractive -and $__IsInteractive -and [string]::IsNullOrEmpty($env:VSCODE_RESOLVING_ENVIRONMENT) -and (Get-Command thint -ErrorAction SilentlyContinue)) {
+  $__IsClock = [System.Diagnostics.Stopwatch]::StartNew()
+  $global:LASTEXITCODE = $null
   thint -s ${shell}
-  if ($LASTEXITCODE -ne ${startupFailedExitCode}) { [Environment]::Exit($LASTEXITCODE) }
+  $__IsBroken = $null -eq $LASTEXITCODE -or (($LASTEXITCODE -lt 0 -or $LASTEXITCODE -in (126, 127 + 132..139)) -and $__IsClock.Elapsed.TotalSeconds -lt 2)
+  if (-not $__IsBroken -and $LASTEXITCODE -ne ${startupFailedExitCode}) { [Environment]::Exit($LASTEXITCODE) }
 }`;
     case Shell.Fish:
       // `exit` in a file that config.fish sources ends that file only, not fish
@@ -421,12 +431,16 @@ if test -n "$ISTERM"; and isatty stdin; and isatty stdout
   end
 end
 if test -z "$ISTERM" && status --is-interactive && test -z "$VSCODE_RESOLVING_ENVIRONMENT" && command -q thint
+  set -g __is_start (date +%s)
   if status --is-login
     thint -s fish --login
   else
     thint -s fish
   end
   set -g __is_code $status
+  if string match --quiet --regex '^(126|127|13[2-9])$' $__is_code; and test (math (date +%s) - $__is_start) -le 1
+    set __is_code ${startupFailedExitCode}
+  end
   if test $__is_code -ne ${startupFailedExitCode}
     exec sh -c "exit $__is_code"
     kill %self

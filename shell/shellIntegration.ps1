@@ -1,6 +1,7 @@
 # the terminal this session runs in: a shell that inherits ISTERM but has another terminal (tmux, screen or VS Code
 # opened from here) starts a terminalhinter of its own
-if ($PSVersionTable.Platform -eq 'Unix' -and -not $env:ISTERM_TTY) { $env:ISTERM_TTY = tty }
+# (PowerShell 5.1 has no Platform, and Set-StrictMode in the profile makes an error of .Platform there)
+if ($PSVersionTable['Platform'] -eq 'Unix' -and -not $env:ISTERM_TTY) { $env:ISTERM_TTY = tty }
 
 $Global:__IsOriginalPrompt = $function:Prompt
 
@@ -28,6 +29,8 @@ function Global:__IS-Report-Env() {
         if ($Var.Name -in @('_', 'PWD', 'OLDPWD', 'SHLVL')) { continue }
         "$($Var.Name)=$($Var.Value)"
     }
+    # and the aliases and functions: one typed in full is a command, not the start of a longer name
+    $Entries = @($Entries) + ":commands=$((Get-ChildItem alias:, function:).Name -join ' ')"
     $Joined = $Entries -join [char]0x1e
     if ($Joined -ceq $Global:__IsLastEnv) { return "" }
     try { [System.IO.File]::WriteAllText($env:ISTERM_ENV_FILE, $Joined) } catch { return "" }

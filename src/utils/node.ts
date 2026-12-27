@@ -19,9 +19,9 @@ const getAssetKeys = (assetType: AssetType) => {
   const allKeys = sea.getAssetKeys();
   switch (assetType) {
     case "native":
-      return allKeys.filter((key) => !key.includes("shellIntegration") && !key.includes("preexec") && !key.endsWith(".js"));
+      return allKeys.filter((key) => !key.includes("shellIntegration") && !key.endsWith(".js"));
     case "shell":
-      return allKeys.filter((key) => key.includes("shellIntegration") || key.includes("preexec"));
+      return allKeys.filter((key) => key.includes("shellIntegration"));
     case "spec":
       return allKeys.filter((key) => key.endsWith(".js"));
     default:

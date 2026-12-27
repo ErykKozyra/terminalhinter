@@ -4,7 +4,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { commandEnv, createShellEnvFile, parseShellEnv, readShellEnvFile, resetShellEnv, setShellEnv, shellEnvSeparator } from "../../utils/shellEnv.js";
+import {
+  commandEnv,
+  createShellEnvFile,
+  isShellCommand,
+  parseShellEnv,
+  readShellEnvFile,
+  resetShellEnv,
+  setShellEnv,
+  shellEnvSeparator,
+} from "../../utils/shellEnv.js";
 import { buildExecuteShellCommand } from "../../runtime/utils.js";
 
 afterEach(() => resetShellEnv());
@@ -70,6 +79,19 @@ describe("the env file", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("");
     readShellEnvFile(file);
     expect(commandEnv().KUBECONFIG).toBe("/k");
+    fs.rmSync(path.dirname(file), { recursive: true });
+  });
+  test("the aliases and functions of the shell come with it and are no variable", () => {
+    const file = createShellEnvFile()!;
+    fs.writeFileSync(file, report(["PATH=/from/file", ":commands=ll gst\nmkcd"]));
+    readShellEnvFile(file);
+    expect(commandEnv()).toEqual(process.platform === "win32" ? { ...process.env } : { PATH: "/from/file" });
+    expect(["ll", "gst", "mkcd", "LL", "git"].filter((name) => isShellCommand(name))).toEqual(["ll", "gst", "mkcd"]);
+    expect(isShellCommand("LL", true)).toBe(true);
+    // one that was removed is gone with the next report
+    fs.writeFileSync(file, report(["PATH=/from/file", ":commands=ll"]));
+    readShellEnvFile(file);
+    expect(isShellCommand("gst")).toBe(false);
     fs.rmSync(path.dirname(file), { recursive: true });
   });
   test("a missing file leaves the environment alone", () => {

@@ -30,10 +30,11 @@ const aliasesMarker = "--- thint aliases ---";
 const functionsMarker = "--- thint functions ---";
 const afterMarker = (stdout: string) => (stdout.includes(aliasesMarker) ? stdout.slice(stdout.lastIndexOf(aliasesMarker) + aliasesMarker.length) : stdout);
 
-// The listing loads your config in a shell nobody sees: what the config does when a shell ends is not for this one.
-const bashListing = `echo '${aliasesMarker}'; alias; trap - EXIT`;
+// The listing loads your config in a shell nobody sees: what the config does before a command or when a shell ends is
+// not for this one.
+const bashListing = `trap - DEBUG EXIT; echo '${aliasesMarker}'; alias`;
 // aliases, then your own functions with the file that defines them (zsh keeps that in $functions_source)
-const zshListing = `print -r -- '${aliasesMarker}'; alias; print -r -- '${functionsMarker}'; zmodload zsh/parameter 2>/dev/null; for f in \${(k)functions}; do print -r -- "$f\t\${functions_source[$f]}"; done; trap - EXIT; zshexit_functions=(); unfunction zshexit 2>/dev/null; true`;
+const zshListing = `trap - DEBUG EXIT; zshexit_functions=(); unfunction zshexit 2>/dev/null; print -r -- '${aliasesMarker}'; alias; print -r -- '${functionsMarker}'; zmodload zsh/parameter 2>/dev/null; for f in \${(k)functions}; do print -r -- "$f\t\${functions_source[$f]}"; done; true`;
 
 const fetchBashAliases = async (): Promise<string | undefined> => {
   const { stdout, stderr, status } = await executeShellCommand({

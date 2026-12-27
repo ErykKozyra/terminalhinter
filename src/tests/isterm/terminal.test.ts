@@ -3,29 +3,36 @@
 
 // The virtual terminal between the shell and the screen, with a shell made of the text the test sends.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { jest } from "@jest/globals";
 
 import { Shell } from "../../utils/shell.js";
 
 type Listener = (data: string) => void;
-const shell = { output: (() => {}) as Listener, written: [] as string[] };
+const shell = { output: (() => {}) as Listener, written: [] as string[], name: "" };
 jest.unstable_mockModule("node-pty", () => ({
   default: {
-    spawn: (_file: string, _args: string[], options: { cols: number; rows: number }) => ({
-      pid: 1,
-      cols: options.cols,
-      rows: options.rows,
-      process: "bash",
-      onData: (listener: Listener) => (shell.output = listener),
-      onExit: () => {},
-      write: (data: string) => shell.written.push(data),
-      resize: () => {},
-    }),
+    spawn: (_file: string, _args: string[], options: { cols: number; rows: number; name: string }) => {
+      shell.name = options.name;
+      return {
+        pid: 1,
+        cols: options.cols,
+        rows: options.rows,
+        process: "bash",
+        onData: (listener: Listener) => (shell.output = listener),
+        onExit: () => {},
+        write: (data: string) => shell.written.push(data),
+        resize: () => {},
+      };
+    },
   },
 }));
 // no folder in the temp directory for each of these terminals
 jest.unstable_mockModule("../../utils/shellEnv.js", () => ({ createShellEnvFile: () => undefined, readShellEnvFile: () => {}, commandEnv: () => process.env }));
-const { ISTerm } = await import("../../isterm/pty.js");
+const { ISTerm, startFolder } = await import("../../isterm/pty.js");
 const { IstermPromptStart, IstermPromptEnd } = await import("../../utils/ansi.js");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -151,4 +158,53 @@ test("a line with wide characters is read as it is", async () => {
   const { term, print } = await start();
   await print(`${prompt}cd 日本語/`);
   expect(term.getCommandState().commandText).toBe("cd 日本語/");
+});
+
+describe("the terminal around thint", () => {
+  const names = ["TERM", "TMUX", "STY"] as const;
+  const before = names.map((name) => process.env[name]);
+  beforeEach(() => names.forEach((name) => delete process.env[name]));
+  afterAll(() =>
+    names.forEach((name, i) => {
+      if (before[i] == null) delete process.env[name];
+      else process.env[name] = before[i];
+    }),
+  );
+
+  test("a prompt that names the tmux window leaves the name off the line", async () => {
+    process.env.TMUX = "/tmp/tmux-501/default,1,0";
+    const { term, shown, print } = await start();
+    await print(`\u001bk~/shop\u001b\\${prompt}`);
+    await print("\u001b");
+    await print(`k~/shop\u001b\\git st`);
+    expect(term.getCommandState().commandText).toBe("git st");
+    expect(term.getCursorState()).toEqual(expect.objectContaining({ cursorX: 8, cursorY: 0 }));
+    // tmux gets it as it came
+    expect(shown.join("")).toContain("\u001bk~/shop\u001b\\");
+  });
+
+  test("the shell hears its name", async () => {
+    process.env.TERM = "tmux-256color";
+    await start();
+    expect(shell.name).toBe(process.platform === "win32" ? "xterm-256color" : "tmux-256color");
+    delete process.env.TERM;
+    await start();
+    expect(shell.name).toBe("xterm-256color");
+  });
+});
+
+(process.platform === "win32" ? test.skip : test)("the shell starts in the folder as it was named, behind a link too", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "thint-folder-"));
+  const before = process.cwd();
+  try {
+    fs.mkdirSync(path.join(root, "real"));
+    fs.symlinkSync("real", path.join(root, "link"));
+    process.chdir(path.join(root, "real"));
+    expect(startFolder(path.join(root, "link"))).toBe(path.join(root, "link"));
+    // PWD left over from somewhere else
+    for (const other of [root, path.join(root, "gone"), "real", undefined]) expect(startFolder(other)).toBe(process.cwd());
+  } finally {
+    process.chdir(before);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

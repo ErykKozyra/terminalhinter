@@ -1,9 +1,5 @@
-if [[ -f $USER_ZDOTDIR/.zprofile ]]; then
-	IS_ZDOTDIR=$ZDOTDIR
-	ZDOTDIR=$USER_ZDOTDIR
-
-	. $USER_ZDOTDIR/.zprofile
-
-	USER_ZDOTDIR=$ZDOTDIR
-	ZDOTDIR=$IS_ZDOTDIR
+__is_use_own_zdotdir
+if [[ -f ${ZDOTDIR:-$HOME}/.zprofile ]]; then
+	. "${ZDOTDIR:-$HOME}/.zprofile"
 fi
+__is_use_thint_zdotdir

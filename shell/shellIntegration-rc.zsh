@@ -1,27 +1,32 @@
-autoload -U add-zsh-hook
+# the temporary folder has done its part: zsh takes .zlogin and .zlogout from your own
+__is_use_own_zdotdir
+__is_home=${ZDOTDIR:-$HOME}
 
 # /etc/zshrc on macOS puts HISTFILE, and the files of the sessions Terminal.app restores, into $ZDOTDIR. That is the
 # temporary folder of this session: without this the history of the shell was not read and went away with the tab.
-if [[ $HISTFILE == "$ZDOTDIR/.zsh_history" && $ZDOTDIR != "$USER_ZDOTDIR" ]]; then
-	HISTFILE=$USER_ZDOTDIR/.zsh_history
-	if [[ $SHELL_SESSION_DIR == "$ZDOTDIR"/* ]]; then
+if [[ ${HISTFILE:-} == "$__is_zdotdir/.zsh_history" ]]; then
+	HISTFILE=$__is_home/.zsh_history
+	if [[ ${SHELL_SESSION_DIR:-} == "$__is_zdotdir"/* ]]; then
 		for __is_name in ${(k)parameters[(I)SHELL_SESSION_*]}; do
-			[[ ${(P)__is_name} == "$ZDOTDIR"/* ]] && typeset -g "$__is_name=$USER_ZDOTDIR${(P)__is_name#$ZDOTDIR}"
+			[[ ${(P)__is_name} == "$__is_zdotdir"/* ]] && typeset -g "$__is_name=$__is_home${(P)__is_name#$__is_zdotdir}"
 		done
 		unset __is_name
 		command mkdir -m 700 -p "$SHELL_SESSION_DIR"
 		# a window Terminal.app has restored goes on with its own history
-		if [[ -s $SHELL_SESSION_HISTFILE ]] && (( ${+functions[shell_session_history_enable]} )); then
+		if [[ -s ${SHELL_SESSION_HISTFILE:-} ]] && (( ${+functions[shell_session_history_enable]} )); then
 			fc -R "$SHELL_SESSION_HISTFILE"
 			shell_session_history_enable
 		fi
 	fi
 fi
 
-if [[ -f $USER_ZDOTDIR/.zshrc ]]; then
-	ZDOTDIR=$USER_ZDOTDIR
-	. $USER_ZDOTDIR/.zshrc
+if [[ -f $__is_home/.zshrc ]]; then
+	. "$__is_home/.zshrc"
 fi
+unset __is_home __is_zdotdir __is_own_zdotdir
+unfunction __is_use_own_zdotdir __is_use_thint_zdotdir
+
+autoload -U add-zsh-hook
 
 __is_prompt_start() {
 	builtin printf '\e]6973;PS\a' > /dev/tty
@@ -80,15 +85,17 @@ __is_wrap_prompt() {
 # what terminalhinter saw when it started at the top of .zshrc. Written to terminalhinter's private file when something
 # changed, and only a short ENV goes through the terminal.
 __is_report_env() {
-	[[ -n $ISTERM_ENV_FILE ]] || return
+	[[ -n ${ISTERM_ENV_FILE:-} ]] || return 0
 	builtin emulate -L zsh
 	builtin local name out=''
 	for name in ${(ok)parameters[(R)*export*]}; do
 		case $name in _|PWD|OLDPWD|SHLVL) continue ;; esac
 		out+="${name}=${(P)name}"$'\x1e'
 	done
+	# and the aliases and functions: one typed in full is a command, not the start of a longer name
+	out+=":commands=${(kj: :)aliases} ${(kj: :)functions[(I)[^_]*]}"$'\x1e'
 	[[ $out == "$__is_last_env" ]] && return
-	builtin print -rn -- "$out" >| "$ISTERM_ENV_FILE" 2>/dev/null || return
+	builtin print -rn -- "$out" >| "$ISTERM_ENV_FILE" 2>/dev/null || return 0
 	typeset -g __is_last_env=$out
 	builtin printf '\e]6973;ENV\a'
 }
@@ -96,7 +103,7 @@ __is_report_env() {
 __is_precmd() {
 	__is_report_env
 	__is_update_cwd
-	if [[ $ISTERM_TESTING == "1" ]]; then
+	if [[ ${ISTERM_TESTING:-} == "1" ]]; then
 		PS1="%{$(__is_prompt_start)%}> %{$(__is_prompt_end)%}"
 	fi
 	__is_wrap_prompt
@@ -124,4 +131,4 @@ add-zsh-hook precmd __is_precmd
 __is_report_status() {
 	builtin printf '\e]6973;EX;%s\a' "$?"
 }
-precmd_functions=(__is_report_status ${precmd_functions:#__is_report_status})
+precmd_functions=(__is_report_status ${precmd_functions[@]:#__is_report_status})

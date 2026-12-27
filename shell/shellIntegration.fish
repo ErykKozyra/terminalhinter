@@ -31,6 +31,9 @@ function __is_report_env --on-event fish_prompt
 			set --append entries "$name="(string join ' ' -- $$name)
 		end
 	end
+	# and the functions (aliases are functions here) and abbreviations: one typed in full is a command, not the start of
+	# a longer name
+	set --append entries ":commands="(string join ' ' -- (functions --names) (abbr --list))
 	set --local joined (string join \x1e -- $entries)
 	test "$joined" = "$__is_last_env"; and return
 	printf '%s\x1e' $entries >$ISTERM_ENV_FILE 2>/dev/null; or return

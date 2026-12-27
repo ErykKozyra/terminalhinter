@@ -10,7 +10,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 
 import pty from "node-pty";
 import type { IPty, IEvent } from "node-pty";
-import { getZdotdir, Shell, startupFailedExitCode, userZdotdir } from "../utils/shell.js";
+import { getZdotdir, Shell, startupFailedExitCode } from "../utils/shell.js";
 import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
 import { createShellEnvFile, readShellEnvFile } from "../utils/shellEnv.js";
 import xterm from "@xterm/headless";
@@ -75,6 +75,28 @@ const longPathName = (cwd: string): string => {
   return long;
 };
 
+// The folder under the name the shell outside has for it: with a home folder behind a link the prompt of the shell inside
+// showed the whole real path instead of ~.
+export const startFolder = (named: string | undefined = process.env.PWD): string => {
+  const cwd = process.cwd();
+  if (process.platform === "win32" || named == null || !path.isAbsolute(named)) return cwd;
+  try {
+    return fs.realpathSync(named) === fs.realpathSync(cwd) ? named : cwd;
+  } catch {
+    return cwd;
+  }
+};
+
+// The programs in the shell talk to the terminal outside, so they get its name: with xterm-256color in tmux, Home and
+// End from the terminal database were the wrong keys.
+const terminalName = (): string => {
+  const name = process.env.TERM;
+  return process.platform === "win32" || name == null || name === "" || name === "dumb" ? "xterm-256color" : name;
+};
+
+// tmux and screen take ESC k as the start of a window name, everyone else prints what follows it
+const hasWindowNames = (): boolean => process.env.TMUX != null || process.env.STY != null || /^(tmux|screen)/.test(process.env.TERM ?? "");
+
 // A color goes back to the terminal the way the program gave it: one of the 16 that belong to the theme, one of the
 // 256, or the exact RGB value. base: 30 for text, 40 for the background.
 const colorCode = (mode: number, color: number, base: 30 | 40): string => {
@@ -107,6 +129,8 @@ export class ISTerm implements IPty {
   #cursorQueries: CursorQuery[] = [];
   // given to the virtual terminal, not shown yet
   #unparsed: string[] = [];
+  readonly #windowNames = hasWindowNames();
+  #heldEscape = "";
   #bypass?: (data: string) => void;
   readonly #envFile: string | undefined;
 
@@ -115,10 +139,10 @@ export class ISTerm implements IPty {
     // forward slashes, so Git Bash on Windows can write to it too
     const envFileForShell = this.#envFile == null ? {} : { ISTERM_ENV_FILE: this.#envFile.replaceAll("\\", "/") };
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
-      name: "xterm-256color",
+      name: terminalName(),
       cols,
       rows,
-      cwd: process.cwd(),
+      cwd: startFolder(),
       env: { ...convertToPtyEnv(shell, underTest, login), ...envFileForShell, ...env },
       useConpty: true,
       useConptyDll: true,
@@ -153,7 +177,7 @@ export class ISTerm implements IPty {
       const cursorY = this.#term.buffer.active.cursorY;
       const rowsAbove = this.#commandManager.getRowsAboveCursor();
       this.#unparsed.push(data);
-      this.#term.write(data, () => {
+      this.#term.write(this._withKnownTitles(data), () => {
         if (this.#bypass != null) return;
         if (data.includes(ansi.cursorHide)) {
           this.cursorHidden = true;
@@ -204,6 +228,15 @@ export class ISTerm implements IPty {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   on(_event: unknown, _listener: unknown): void {
     throw new Error("Method not implemented as deprecated in node-pty.");
+  }
+
+  // oh-my-zsh names the tmux window at every prompt. The virtual terminal does not know that sequence and had the name on
+  // the line, which moved everything after it, so it gets the same thing as a title every terminal knows.
+  private _withKnownTitles(data: string): string {
+    if (!this.#windowNames) return data;
+    const all = this.#heldEscape + data;
+    this.#heldEscape = all.endsWith("\x1b") ? "\x1b" : "";
+    return all.substring(0, all.length - this.#heldEscape.length).replaceAll("\x1bk", "\x1b]2;");
   }
 
   private _deserializeIsMessage(message: string): string {
@@ -328,6 +361,12 @@ export class ISTerm implements IPty {
     const { cursorY: row, baseY } = this.#term.buffer.active;
     this.#cursorQueries.push({ at: now, own: { row, baseY, run: this.#commandManager.getRunCount() } });
     return ansi.requestCursorPosition;
+  }
+
+  // thint asked and the answer is still on its way
+  waitsForAnswer(): boolean {
+    const now = Date.now();
+    return this.#cursorQueries.some(({ at, own }) => own != null && now - at < ownAnswerTime);
   }
 
   // An answer from the terminal: true when a program in the shell asked and should get it. The one to thint's own
@@ -613,8 +652,13 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   delete env.ISTERM_TTY;
   delete env.ISTERM_LOGIN;
   delete env.ISTERM_ENV_FILE;
+  delete env.ISTERM_ZDOTDIR;
   if (underTest) env.ISTERM_TESTING = "1";
   if (login) env.ISTERM_LOGIN = "1";
+  // this shell takes the place of the one outside, so it is not one level deeper: settings meant for the first shell of
+  // a terminal ([[ $SHLVL == 1 ]]) were skipped
+  const level = Number(env.SHLVL);
+  if ([Shell.Bash, Shell.Zsh, Shell.Fish].includes(shell) && level > 0) env.SHLVL = String(level - 1);
 
   switch (shell) {
     case Shell.Cmd: {
@@ -628,7 +672,7 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
       return { ...env, PROMPT: `${IstermPromptStart}${prompt}${IstermPromptEnd}${cwd}` };
     }
     case Shell.Zsh: {
-      return { ...env, ZDOTDIR: getZdotdir(), USER_ZDOTDIR: userZdotdir };
+      return { ...env, ZDOTDIR: getZdotdir(), ...(process.env.ZDOTDIR ? { ISTERM_ZDOTDIR: process.env.ZDOTDIR } : {}) };
     }
   }
 

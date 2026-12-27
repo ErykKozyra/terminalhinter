@@ -50,6 +50,12 @@ export const action = (program: Command) => async (options: RootCommandOptions) 
     process.exit(0);
   }
 
+  // a terminal that only takes lines (M-x shell in Emacs) cannot show a list, it gets the drawing as text
+  if (process.env.TERM === "dumb" && !options.test) {
+    if (options.shell == null) process.stderr.write("thint: this terminal (TERM=dumb) cannot show the list\n");
+    process.exit(startupFailedExitCode);
+  }
+
   // shown inside the new session: whatever is written to stdout before it starts gets cleared away
   let notice = "";
   if (!(await checkUnpackedVersion())) {
