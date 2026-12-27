@@ -12,8 +12,9 @@ const products = "Kiro CLI|Kiro|Amazon Q|Q|CodeWhisperer|Fig";
 
 // a comment like "# Kiro CLI pre block. Keep at the top of this file." and the line after it that loads their script
 const blockComment = new RegExp(`^\\s*#\\s*(${products})\\s+(pre|post)\\s+block\\b.*$`, "i");
+// (.config/shell/aliases.sh is yours: "fig/shell" counts only as a folder called fig or .fig)
 const theirScript =
-  /(kiro-cli|amazon-q|codewhisperer|\/\.fig\/|\.fig\/shell|fig\/shell)[^\n]*(zshrc|bashrc|bash_profile|zprofile|profile|config\.fish|\.zsh|\.bash|\.fish|\.sh\b)/i;
+  /((?<![\w-])(kiro-cli|amazon-q|codewhisperer)(?![\w-])|\/\.fig\/|[/.]fig\/shell)[^\n]*(zshrc|bashrc|bash_profile|zprofile|profile|config\.fish|\.zsh|\.bash|\.fish|\.sh\b)/i;
 // the first Fig versions wrapped their lines in #### FIG ENV VARIABLES #### ... #### END FIG ENV VARIABLES ####
 const oldFigStart = /^\s*####\s*FIG ENV VARIABLES\s*####\s*$/i;
 const oldFigEnd = /^\s*####\s*END FIG ENV VARIABLES\s*####\s*$/i;

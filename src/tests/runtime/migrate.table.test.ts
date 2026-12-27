@@ -87,6 +87,12 @@ const files: [string, string[], string[], string[]][] = [
     ['export PATH="$HOME/.local/share/kiro-cli/bin:$PATH"'],
   ],
   [
+    "a folder whose name only ends like theirs stays",
+    ["source ~/.config/shell/aliases.sh", "source ~/myconfig/shell/zshrc.zsh", "source ~/notes/my-kiro-cli-tips/profile.sh"],
+    [],
+    ["source ~/.config/shell/aliases.sh", "source ~/myconfig/shell/zshrc.zsh", "source ~/notes/my-kiro-cli-tips/profile.sh"],
+  ],
+  [
     "terminalhinter's own lines stay",
     ['[[ -o interactive ]] && [[ -z "$ISTERM" ]] && exec thint -s zsh'],
     [],

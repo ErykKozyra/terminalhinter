@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { configChecks, linesBeforeStartup, shellChecks } from "../../ui/ui-doctor.js";
+import { rcPath } from "../../utils/config.js";
+import { activeConfigPath } from "../../utils/configWriter.js";
 import { beginMark, endMark, installStartupBlock, removeStartupBlock, startupBlock } from "../../utils/startupBlock.js";
 import { Shell } from "../../utils/shell.js";
 
@@ -42,6 +44,18 @@ test("a broken config is reported", () => {
   expect(configChecks([file])).toEqual([expect.objectContaining({ status: "fail" })]);
   fs.writeFileSync(file, "theme = \n");
   expect(configChecks([file])).toEqual([expect.objectContaining({ status: "fail", text: expect.stringContaining("not valid TOML") })]);
+});
+
+test("with two settings files the one that counts is named, and settings are written to it", () => {
+  const [first, second] = [path.join(dir, "first-rc"), path.join(dir, "second-rc.toml")];
+  expect(activeConfigPath([first, second])).toBe(rcPath);
+  fs.writeFileSync(first, 'theme = "thint"\n');
+  expect(activeConfigPath([first, second])).toBe(first);
+  fs.writeFileSync(second, 'theme = "thint"\n');
+  expect(activeConfigPath([first, second])).toBe(second);
+  expect(configChecks([first, second])[0]).toEqual(
+    expect.objectContaining({ status: "warn", text: expect.stringMatching(/second-rc\.toml counts, .*first-rc does not/) }),
+  );
 });
 
 test("init --remove takes the block out and leaves the rest", () => {

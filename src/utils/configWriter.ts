@@ -44,8 +44,9 @@ export const parseValue = (key: string, raw: string): string | number | boolean 
   return raw;
 };
 
-// the file thint reads: the first one that exists, otherwise ~/.terminalhinterrc
-export const activeConfigPath = (): string => configPaths.find((p) => fs.existsSync(p)) ?? rcPath;
+// The file that counts: with both of them there the later one wins (loadConfig reads them in this order), so a setting
+// has to go to that one. With none, ~/.terminalhinterrc.
+export const activeConfigPath = (paths = configPaths): string => [...paths].reverse().find((p) => fs.existsSync(p)) ?? rcPath;
 
 const formatValue = (value: string | number | boolean) => (typeof value === "string" ? JSON.stringify(value) : String(value));
 

@@ -14,7 +14,8 @@ import { configPaths, configSchema } from "../utils/config.js";
 import { allResourcesPath, initResourcesPath } from "../utils/constants.js";
 import { planMigration } from "../utils/migrate.js";
 import { availableUpdate, compareVersions, fetchLatestVersion, readUpdateState, updateChecksDisabled } from "../utils/update.js";
-import { getShellConfigName, getShellSourceCommand, Shell } from "../utils/shell.js";
+import { failureFile, lastFailure } from "../utils/failure.js";
+import { getShellConfigName, getShellSourceCommand, insideSession, Shell } from "../utils/shell.js";
 import { beginMark, blockShells, profileFile } from "../utils/startupBlock.js";
 import { loadCustomSpecs } from "../runtime/customSpecs.js";
 import { getVersion } from "../utils/version.js";
@@ -80,7 +81,12 @@ export const shellChecks = (shell: Shell, file: string | undefined, loginShell: 
 export const configChecks = (files = configPaths): Check[] => {
   const checks: Check[] = [];
   const ajv = new Ajv();
-  for (const file of files.filter((p) => fs.existsSync(p))) {
+  const present = files.filter((p) => fs.existsSync(p));
+  if (present.length > 1) {
+    const [unused, used] = present.map(tildify);
+    checks.push({ status: "warn", text: `two settings files: ${used} counts, ${unused} does not`, hint: `move what you need to ${used} and delete the other` });
+  }
+  for (const file of present) {
     try {
       const parsed = toml.parse(fs.readFileSync(file, "utf8"));
       if (ajv.validate(configSchema, parsed)) checks.push({ status: "ok", text: `settings in ${tildify(file)} are valid` });
@@ -121,7 +127,7 @@ export const collectChecks = (): Check[] => {
       : { status: "warn", text: "thint is not on your PATH", hint: 'export PATH="$HOME/.local/bin:$PATH" (thint init adds it)' },
   );
   checks.push(
-    process.env.ISTERM === "1"
+    insideSession()
       ? { status: "ok", text: "this shell runs inside terminalhinter" }
       : { status: "warn", text: "this shell does not run inside terminalhinter", hint: "open a new terminal tab; if it stays like this, run thint init" },
   );
@@ -129,9 +135,20 @@ export const collectChecks = (): Check[] => {
   for (const shell of blockShells) checks.push(...shellChecks(shell, profileFile(shell), shell === login));
   checks.push(...configChecks());
   for (const e of loadCustomSpecs().errors) checks.push({ status: "warn", text: `${tildify(e.file)} is skipped: ${e.message}`, hint: "thint specs check" });
-  checks.push(...legacyChecks());
+  checks.push(...legacyChecks(), ...failureChecks());
   return checks;
 };
+
+export const failureChecks = (failure = lastFailure()): Check[] =>
+  failure == null
+    ? []
+    : [
+        {
+          status: "warn",
+          text: `an error took the list away in a tab (${failure.at.toLocaleString()}): ${failure.message}`,
+          hint: `open a new tab; ${tildify(failureFile)} has the details for https://github.com/ErykKozyra/terminalhinter/issues`,
+        },
+      ];
 
 // the startup link is a hard link to the binary; after an update by hand it still holds the old one
 export const launcherChecks = (binFolder = path.join(allResourcesPath, "bin"), binary = process.execPath): Check[] => {
