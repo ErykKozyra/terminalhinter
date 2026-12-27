@@ -23,7 +23,6 @@ interface ICellData extends IBufferCell {
 import { CommandManager, CommandState, Failure } from "./commandManager.js";
 import log from "../utils/log.js";
 import { gitBashPath } from "../utils/shell.js";
-import styles from "ansi-styles";
 import * as ansi from "../utils/ansi.js";
 import { Command } from "commander";
 import which from "which";
@@ -44,6 +43,13 @@ type ISTermOptions = {
   login: boolean;
   notice?: string;
 };
+
+// Who asked the terminal for the cursor position: a program in the shell, or thint itself, which keeps the row it had
+// the cursor on at that moment and the state that must not change until the answer comes
+type CursorQuery = { at: number; own?: { row: number; baseY: number; run: number } };
+// how long thint waits for the answer to its own question, and how long an unanswered one of a program can be in front
+const ownAnswerTime = 2000;
+const programAnswerTime = 5000;
 
 export type ISTermPatch = {
   startX: number;
@@ -69,6 +75,14 @@ const longPathName = (cwd: string): string => {
   return long;
 };
 
+// A color goes back to the terminal the way the program gave it: one of the 16 that belong to the theme, one of the
+// 256, or the exact RGB value. base: 30 for text, 40 for the background.
+const colorCode = (mode: number, color: number, base: 30 | 40): string => {
+  if (mode === 0x1000000) return String(color < 8 ? base + color : base + 60 + color - 8);
+  if (mode === 0x2000000) return `${base + 8};5;${color}`;
+  return `${base + 8};2;${(color >> 16) & 255};${(color >> 8) & 255};${color & 255}`;
+};
+
 export class ISTerm implements IPty {
   readonly pid: number;
   cols: number;
@@ -89,7 +103,11 @@ export class ISTerm implements IPty {
   readonly #commandManager: CommandManager;
   readonly #shell: Shell;
   #pendingData: string[] = [];
-  #pendingCursorPositionReports = 0;
+  #outgoing = "";
+  #cursorQueries: CursorQuery[] = [];
+  // given to the virtual terminal, not shown yet
+  #unparsed: string[] = [];
+  #bypass?: (data: string) => void;
   readonly #envFile: string | undefined;
 
   constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login, notice }: ISTermOptions & { shellTarget: string }) {
@@ -115,11 +133,11 @@ export class ISTerm implements IPty {
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
     this.#term.parser.registerCsiHandler({ final: "n" }, (params) => {
-      if (params.at(0) === 6) this.#pendingCursorPositionReports += 1;
+      if (params.at(0) === 6) this.#cursorQueries.push({ at: Date.now() });
       return false;
     });
     this.#term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
-      if (params.at(0) === 6) this.#pendingCursorPositionReports += 1;
+      if (params.at(0) === 6) this.#cursorQueries.push({ at: Date.now() });
       return false;
     });
 
@@ -130,20 +148,26 @@ export class ISTerm implements IPty {
     this.#term.buffer.onBufferChange((buffer) => this.#ptyEmitter.emit(ISTermOnBufferChangeEvent, buffer.type));
 
     const handleOutput = (data: string) => {
+      if (this.#bypass != null) return this.#bypass(data);
       const parseTiming = startTiming();
       const cursorY = this.#term.buffer.active.cursorY;
+      const rowsAbove = this.#commandManager.getRowsAboveCursor();
+      this.#unparsed.push(data);
       this.#term.write(data, () => {
+        if (this.#bypass != null) return;
         if (data.includes(ansi.cursorHide)) {
           this.cursorHidden = true;
         }
         if (data.includes(ansi.cursorShow)) {
           this.cursorHidden = false;
         }
-        const newCursorY = this.#term.buffer.active.cursorY;
-        this.cursorShift = newCursorY > cursorY ? newCursorY - cursorY : 0;
         log.debug({ msg: "parsing data", data, bytes: Uint8Array.from([...data].map((c) => c.charCodeAt(0))) });
         try {
           this.#commandManager.termSync();
+          // rows the cursor went down; a line that got longer than the window is still the same line
+          const newRows = Math.max(this.#commandManager.getRowsAboveCursor() - rowsAbove, 0);
+          this.cursorShift = Math.max(this.#term.buffer.active.cursorY - cursorY - newRows, 0);
+          this.#unparsed.shift();
           if (this.#ptyEmitter.listenerCount(ISTermOnDataEvent) === 0) {
             this.#pendingData.push(data);
           } else {
@@ -262,7 +286,14 @@ export class ISTerm implements IPty {
 
   write(data: string): void {
     log.debug({ msg: "reading data", data, bytes: Uint8Array.from([...data].map((c) => c.charCodeAt(0))) });
-    this.#pty.write(data);
+    // one write per tick: a paste gets here key by key, and a write for each of them took 2.7 s for 68 KB
+    if (this.#outgoing === "")
+      queueMicrotask(() => {
+        const all = this.#outgoing;
+        this.#outgoing = "";
+        this.#pty.write(all);
+      });
+    this.#outgoing += data;
   }
 
   getLastCommand(): string | undefined {
@@ -281,10 +312,49 @@ export class ISTerm implements IPty {
     return this.#commandManager.getStateVersion();
   }
 
-  consumeCursorPositionQuery(): boolean {
-    if (this.#pendingCursorPositionReports === 0) return false;
-    this.#pendingCursorPositionReports -= 1;
-    return true;
+  // The rest of the session without the list: what the shell prints goes straight to the listener, starting with what
+  // the virtual terminal has not worked through.
+  bypass(listener: (data: string) => void): void {
+    if (this.#bypass != null) return;
+    this.#bypass = listener;
+    this.#unparsed.splice(0).forEach(listener);
+  }
+
+  // Cmd+K clears the window without telling the programs in it: the prompt is on the first line then, while thint has
+  // it where it was and draws the list over it. So thint asks the terminal where the cursor is.
+  askCursorPosition(): string {
+    const now = Date.now();
+    this.#cursorQueries = this.#cursorQueries.filter(({ at, own }) => own == null || now - at < ownAnswerTime);
+    const { cursorY: row, baseY } = this.#term.buffer.active;
+    this.#cursorQueries.push({ at: now, own: { row, baseY, run: this.#commandManager.getRunCount() } });
+    return ansi.requestCursorPosition;
+  }
+
+  // An answer from the terminal: true when a program in the shell asked and should get it. The one to thint's own
+  // question stays here; onMoved is called when the cursor was not where thint had it.
+  consumeCursorPositionQuery(report = "", onMoved: () => void = () => {}): boolean {
+    const now = Date.now();
+    // the terminal never answered a program that asked long ago: this is the answer to a later question
+    while (this.#cursorQueries.length > 1 && this.#cursorQueries[0].own == null && now - this.#cursorQueries[0].at > programAnswerTime) {
+      if (!this.#cursorQueries.some(({ own }) => own != null)) break;
+      this.#cursorQueries.shift();
+    }
+    const query = this.#cursorQueries.shift();
+    if (query?.own == null) return query != null;
+    if (now - query.at < ownAnswerTime) this._followCursor(Number(report.match(/(\d+);\d+R$/)?.[1]) - 1, query.own, onMoved);
+    return false;
+  }
+
+  private _followCursor(row: number, asked: { row: number; baseY: number; run: number }, onMoved: () => void) {
+    const { baseY } = this.#term.buffer.active;
+    // a command that ran since, or a scrolled screen, moved the cursor by itself: the next key asks again
+    if (!(row >= 0 && row < this.rows) || row === asked.row || this.isAlternateBuffer()) return;
+    if (baseY !== asked.baseY || this.#commandManager.getRunCount() !== asked.run) return;
+    const up = asked.row - row;
+    this.#term.write(up > 0 ? ansi.scrollUp(up) + ansi.cursorUp(up) : ansi.scrollDown(-up) + ansi.cursorDown(-up), () => {
+      this.#commandManager.termSync();
+      onMoved();
+    });
   }
 
   isAlternateBuffer(): boolean {
@@ -298,6 +368,8 @@ export class ISTerm implements IPty {
       remainingLines: Math.max(this.#term.rows - 2 - buffer.cursorY, 0),
       cursorX: buffer.cursorX,
       cursorY: buffer.cursorY,
+      row: buffer.baseY + buffer.cursorY,
+      rowsAbove: this.#commandManager.getRowsAboveCursor(),
       hidden: this.cursorHidden,
       shift: this.cursorShift,
     };
@@ -350,24 +422,9 @@ export class ISTerm implements IPty {
 
   private _getAnsiColors(cell: ICellData | undefined): string {
     if (cell == null) return "";
-    let bgAnsi = "";
-    if (cell.isBgDefault()) {
-      bgAnsi = "\x1b[49m";
-    } else if (cell.isBgPalette()) {
-      bgAnsi = `\x1b[48;5;${cell.getBgColor()}m`;
-    } else {
-      bgAnsi = `\x1b[48;5;${styles.hexToAnsi256(cell.getBgColor().toString(16))}m`;
-    }
-
-    let fgAnsi = "";
-    if (cell.isFgDefault()) {
-      fgAnsi = "\x1b[39m";
-    } else if (cell.isFgPalette()) {
-      fgAnsi = `\x1b[38;5;${cell.getFgColor()}m`;
-    } else {
-      fgAnsi = `\x1b[38;5;${styles.hexToAnsi256(cell.getFgColor().toString(16))}m`;
-    }
-    return bgAnsi + fgAnsi;
+    const bg = cell.isBgDefault() ? "49" : colorCode(cell.getBgColorMode(), cell.getBgColor(), 40);
+    const fg = cell.isFgDefault() ? "39" : colorCode(cell.getFgColorMode(), cell.getFgColor(), 30);
+    return `\x1b[${bg}m\x1b[${fg}m`;
   }
 
   private _getBuffer(bufferType: BufferType): IBuffer {
@@ -432,8 +489,8 @@ export class ISTerm implements IPty {
 
       const lines: string[] = [];
       if (direction == "above") {
-        const startCursorPosition = currentCursorPosition - 1;
-        const endCursorPosition = currentCursorPosition - 1 - height;
+        const startCursorPosition = currentCursorPosition - 1 - this.#commandManager.getRowsAboveCursor();
+        const endCursorPosition = startCursorPosition - height;
         let patchIdx = patches.length - 1;
         for (let y = startCursorPosition; y > endCursorPosition; y--) {
           const patch = patches[patchIdx];

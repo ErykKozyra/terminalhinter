@@ -17,7 +17,7 @@ type CursorState = ReturnType<ISTerm["getCursorState"]>;
 type RenderSnapshot = {
   cursor: CursorState;
   command: ReturnType<ISTerm["getCommandState"]>;
-  layout: { direction: Direction; lines: number };
+  layout: { direction: Direction; lines: number; roomAbove: number };
 };
 
 // a chunk from the pty can stop in the middle of an escape sequence: a lone ESC, a CSI without its final byte,
@@ -44,6 +44,7 @@ export class SuggestionRenderer {
   readonly #cache: RenderCache = {};
   #visible = false;
   #direction: Direction;
+  #drawnAt?: { row: number; rowsAbove: number }; // where the command line was when the list was drawn next to it
   #skipNextPtyRender = false;
   #resizeRepaint?: NodeJS.Timeout;
   #resizePending = false;
@@ -94,8 +95,8 @@ export class SuggestionRenderer {
     }
 
     // inline redrawing apps (ink based clis, progress bars, etc.) flip the direction on every frame, so only clear when a suggestion is rendered
-    if (this.#visible && this.#direction !== snapshot.layout.direction) {
-      this.#clearPreviousDirection(snapshot);
+    if (this.#visible && (this.#direction !== snapshot.layout.direction || this.#lineMoved(snapshot))) {
+      this.#clearPreviousPlace(snapshot);
     }
     this.#render(data, preserveDuringBackspaceEcho, snapshot);
   }
@@ -113,12 +114,29 @@ export class SuggestionRenderer {
     this.#scheduleResizeRepaint();
   }
 
+  // the window shows something else than the virtual terminal holds: draw it all again
+  repaint(): void {
+    if (this.#term.isAlternateBuffer() || this.#resizeRepaint != null) return;
+    this.#resetCache();
+    this.#visible = false;
+    const snapshot = this.#snapshot();
+    this.#repaintViewport(snapshot);
+    this.#render("", false, snapshot);
+  }
+
   #layout(cursor: CursorState): RenderSnapshot["layout"] {
     const maxLines = getMaxLines();
-    const { remainingLines, cursorY } = cursor;
-    const direction = remainingLines >= maxLines ? "below" : cursorY >= maxLines ? "above" : remainingLines >= cursorY ? "below" : "above";
-    const lines = direction === "above" ? Math.min(maxLines, cursorY) : Math.min(maxLines, remainingLines);
-    return { direction, lines };
+    const { remainingLines, cursorY, rowsAbove } = cursor;
+    // a command line longer than the window has rows above the one with the cursor, and the list must not cover them
+    const roomAbove = cursorY - rowsAbove;
+    const direction = remainingLines >= maxLines ? "below" : roomAbove >= maxLines ? "above" : remainingLines >= roomAbove ? "below" : "above";
+    const lines = Math.min(maxLines, direction === "above" ? roomAbove : remainingLines);
+    return { direction, lines, roomAbove };
+  }
+
+  // the line got one more row, or one less, or the window scrolled: the list was drawn next to where the line was before
+  #lineMoved({ cursor: { row, rowsAbove } }: RenderSnapshot): boolean {
+    return this.#drawnAt != null && (this.#drawnAt.row !== row || this.#drawnAt.rowsAbove !== rowsAbove);
   }
 
   #snapshot(bufferType: PatchBuffer = "active"): RenderSnapshot {
@@ -190,6 +208,7 @@ export class SuggestionRenderer {
       this.#cache.clear = showSuggestions ? this.#clearOutput(direction, snapshot) : undefined;
       this.#visible = showSuggestions;
       this.#direction = direction;
+      this.#drawnAt = { row: snapshot.cursor.row, rowsAbove: snapshot.cursor.rowsAbove };
     } finally {
       endTiming("ui.render", renderTiming);
     }
@@ -198,12 +217,12 @@ export class SuggestionRenderer {
   #renderOutput(data: string, patch: string, snapshot: RenderSnapshot): string {
     const {
       layout: { direction, lines },
-      cursor: { hidden: cursorHidden },
+      cursor: { hidden: cursorHidden, rowsAbove },
     } = snapshot;
     const showCursor = cursorHidden ? "" : ansi.cursorShow;
     const { cursorSavePosition, cursorRestorePosition } = this.#cursorPositionSequences;
     if (direction === "above") {
-      return data + ansi.cursorHide + cursorSavePosition + ansi.cursorPrevLine.repeat(lines) + patch + cursorRestorePosition + showCursor;
+      return data + ansi.cursorHide + cursorSavePosition + ansi.cursorPrevLine.repeat(rowsAbove + lines) + patch + cursorRestorePosition + showCursor;
     }
     const list = ansi.cursorHide + cursorSavePosition + ansi.cursorNextLine + patch + cursorRestorePosition + showCursor;
     // the snapshot was taken after the virtual terminal took `data`, so the list is drawn from where `data` leaves
@@ -214,24 +233,24 @@ export class SuggestionRenderer {
 
   #clearOutput(direction: Direction, snapshot: RenderSnapshot, bufferType: PatchBuffer = "active"): string {
     const {
-      cursor: { hidden: cursorHidden, cursorY, remainingLines },
+      cursor: { hidden: cursorHidden, remainingLines, rowsAbove },
+      layout: { roomAbove },
     } = snapshot;
-    const lines = direction === "above" ? Math.min(getMaxLines(), cursorY) : Math.min(getMaxLines(), remainingLines);
+    const lines = Math.min(getMaxLines(), direction === "above" ? roomAbove : remainingLines);
     const patch = this.#term.getPatch(lines, [], direction, bufferType);
     const showCursor = cursorHidden ? "" : ansi.cursorShow;
     const { cursorSavePosition, cursorRestorePosition } = this.#cursorPositionSequences;
 
     if (direction === "above") {
-      return ansi.cursorHide + cursorSavePosition + ansi.cursorPrevLine.repeat(lines) + patch + cursorRestorePosition + showCursor;
+      return ansi.cursorHide + cursorSavePosition + ansi.cursorPrevLine.repeat(rowsAbove + lines) + patch + cursorRestorePosition + showCursor;
     }
     return ansi.cursorHide + cursorSavePosition + ansi.cursorNextLine + patch + cursorRestorePosition + showCursor;
   }
 
-  #clearPreviousDirection(snapshot: RenderSnapshot): void {
-    const previousDirection = snapshot.layout.direction === "above" ? "below" : "above";
+  #clearPreviousPlace(snapshot: RenderSnapshot): void {
     // wipe what was drawn, as it was drawn: a clear worked out now covers only the rows that are left below the line,
     // fewer than the list had when it went below, and its bottom border would stay on the screen
-    this.#writeOutput(this.#cache.clear ?? this.#clearOutput(previousDirection, snapshot));
+    this.#writeOutput(this.#cache.clear ?? this.#clearOutput(this.#direction, snapshot));
     this.#resetCache();
   }
 

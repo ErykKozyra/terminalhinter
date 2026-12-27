@@ -87,3 +87,50 @@ test("still treats dull text after the cursor as an autosuggestion", async () =>
 
   expect(manager.getState().commandText).toBe("cd w");
 });
+
+describe("a line longer than the window", () => {
+  const start = async (typed: string) => {
+    const terminal = new xterm.Terminal({ allowProposedApi: true, rows: 10, cols: 20 });
+    const manager = new CommandManager(terminal, Shell.Zsh);
+    manager.handlePromptStart();
+    await write(terminal, "> ");
+    manager.handlePromptEnd();
+    await write(terminal, typed);
+    manager.termSync();
+    return { terminal, manager };
+  };
+
+  test.each([
+    ["wrapped by the terminal", "git add one two three four", 1],
+    ["moved to the next row by the shell", "git add one two th\r\nree four", 1],
+    ["with a space at the edge that the shell did not draw", "git add one two t\r\nhree four", 1],
+    ["on three rows", "git add one two three four five six seven eight", 2],
+    ["not longer at all", "git add one two", 0],
+  ])("%s", async (_name, typed, rowsAbove) => {
+    const { manager } = await start(typed);
+    expect(manager.getRowsAboveCursor()).toBe(rowsAbove);
+    expect(manager.getState()).toEqual(expect.objectContaining({ hasOutput: false, cursorTerminated: true }));
+    expect(manager.getState().commandText?.replaceAll(" ", "")).toBe(typed.replace("\r\n", "").replaceAll(" ", ""));
+  });
+
+  test("another program under the line is not a part of it, and the line is read again when it is gone", async () => {
+    const { terminal, manager } = await start("git st");
+    // fzf --height: room for its rows, then what it found and its own prompt
+    await write(terminal, "\r\n\n\n\n\u001b[3A  git status --short\r\n  1/6 ------------\r\n> git st");
+    manager.termSync();
+    expect(manager.getState()).toEqual(expect.objectContaining({ hasOutput: true, commandText: "git st" }));
+    expect(manager.getRowsAboveCursor()).toBe(0);
+
+    await write(terminal, "\r\u001b[3A\u001b[J> git status --short");
+    manager.termSync();
+    expect(manager.getState()).toEqual(expect.objectContaining({ hasOutput: false, commandText: "git status --short" }));
+  });
+
+  test("nor is it with a prompt on the right side", async () => {
+    const { terminal, manager } = await start("ls\u001b[1;15H12:00\u001b[1;5H");
+    expect(manager.getState().hasOutput).toBe(false);
+    await write(terminal, "\r\n> ");
+    manager.termSync();
+    expect(manager.getState().hasOutput).toBe(true);
+  });
+});

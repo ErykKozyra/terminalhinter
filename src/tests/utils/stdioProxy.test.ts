@@ -68,6 +68,31 @@ test("handles outbound Win32 input mode toggles split across chunks", () => {
   expect(toggles).toEqual([true]);
 });
 
+describe("the marks around the prompt", () => {
+  const mark = (text: string) => `\u001B]6973;${text}\u0007`;
+
+  test("stay here: one more terminalhinter around this one would draw a second list", () => {
+    const { proxy } = createRouter();
+    expect(proxy.handleOutput(`${mark("EX;0")}${mark("ENV")}${mark("PS")}~ $ ${mark("PE")}${mark("CWD;/Users/me")}`)).toBe("~ $ ");
+    // cmd ends them with ESC \\
+    expect(proxy.handleOutput("\u001B]6973;CWD;C:\\Users\u001B\\C:\\>")).toBe("C:\\>");
+  });
+
+  test("other titles and links go through", () => {
+    const { proxy } = createRouter();
+    const others = "\u001B]0;title\u0007\u001B]7;file://mac/Users\u0007\u001B]8;;https://a.b\u001B\\link\u001B]8;;\u001B\\\u001B]697;OSCUnlock\u0007";
+    expect(proxy.handleOutput(others)).toBe(others);
+  });
+
+  test("are taken out wherever the chunk is cut", () => {
+    const whole = `one ${mark("PS")}two ${mark("CWD;/tmp")}\u001B]6973;PE\u001B\\three\u001B]0;t\u0007`;
+    for (let cut = 1; cut < whole.length; cut++) {
+      const { proxy } = createRouter();
+      expect(proxy.handleOutput(whole.slice(0, cut)) + proxy.handleOutput(whole.slice(cut))).toBe("one two three\u001B]0;t\u0007");
+    }
+  });
+});
+
 test("keeps unrelated outbound CSI sequences", () => {
   const { proxy, toggles } = createRouter();
 

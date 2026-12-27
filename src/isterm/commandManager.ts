@@ -9,6 +9,8 @@ import { endTiming, startTiming } from "../utils/performance.js";
 
 const rightPromptLookbackWidth = 5;
 const commandWhitespaceTerminationWidth = 4;
+// a row of the command line with this much space in it does not go on in the row below
+const rowEnd = /\s{8}/;
 
 type TerminalCommand = {
   promptStartMarker?: IMarker;
@@ -42,6 +44,7 @@ export class CommandManager {
   #lastFailure?: Failure;
   #failureMarker?: IMarker;
   #failureId = 0;
+  #runCount = 0;
 
   constructor(terminal: Terminal, shell: Shell) {
     this.#terminal = terminal;
@@ -114,7 +117,7 @@ export class CommandManager {
   private _getFgPaletteColor(cell: IBufferCell | undefined): number | undefined {
     if (cell?.isFgDefault()) return 0;
     if (cell?.isFgPalette()) return cell.getFgColor();
-    if (cell?.isFgRGB()) return convert.hex.ansi256(cell.getFgColor().toString(16));
+    if (cell?.isFgRGB()) return convert.hex.ansi256(cell.getFgColor().toString(16).padStart(6, "0"));
   }
 
   private _isSuggestion(cell: IBufferCell | undefined): boolean {
@@ -133,8 +136,21 @@ export class CommandManager {
     return this.#state;
   }
 
+  // how many lines were run so far
+  getRunCount(): number {
+    return this.#runCount;
+  }
+
   getStateVersion(): number {
     return this.#stateVersion;
+  }
+
+  // the rows of the command line above the one with the cursor: a line longer than the window, or with line breaks in it
+  getRowsAboveCursor(): number {
+    const { promptEndMarker: start, promptText, hasOutput } = this.#activeCommand;
+    if (this.#suspended || start == null || start.isDisposed || promptText == null || hasOutput) return 0;
+    const { baseY, cursorY } = this.#terminal.buffer.active;
+    return Math.min(Math.max(baseY + cursorY - start.line, 0), cursorY);
   }
 
   private _syncStateSnapshot(): void {
@@ -161,6 +177,7 @@ export class CommandManager {
 
   clearActiveCommand() {
     if (this.#suspended) return;
+    this.#runCount += 1;
     const text = this.#activeCommand.commandText?.trim();
     if (text) {
       this.#lastRun?.marker.dispose();
@@ -275,7 +292,7 @@ export class CommandManager {
         if (postCursorCommand.endsWith(whitespace)) break; // assume that a command that ends with 4 spaces is terminated, avoids capturing right prompts
 
         const cell = line.getCell(x);
-        if (cell == null) continue;
+        if (cell == null || cell.getWidth() === 0) continue; // the second half of a wide character
         const chars = cell.getChars() == "" ? " " : cell.getChars();
 
         const beforeCursor = y < cursorLine || (y == cursorLine && x < this.#terminal.buffer.active.cursorX);
@@ -312,6 +329,18 @@ export class CommandManager {
     return false;
   }
 
+  // Between the line and the cursor there can be rows of something else: fzf after Ctrl+R, the search of the shell
+  // itself. A line longer than the window has a row full to its edge (a space there is not always drawn) before the next.
+  private _goesOnToCursor(): boolean {
+    const { active } = this.#terminal.buffer;
+    const start = this.#activeCommand.promptEndMarker!.line;
+    for (let y = start + 1; y <= active.baseY + active.cursorY; y++) {
+      if (active.getLine(y)?.isWrapped) continue;
+      if (rowEnd.test(active.getLine(y - 1)?.translateToString(false, y - 1 === start ? this.#activeCommand.promptEndX ?? 0 : 0) ?? "")) return false;
+    }
+    return true;
+  }
+
   termSync() {
     const syncTiming = startTiming();
     try {
@@ -334,12 +363,13 @@ export class CommandManager {
       // if the prompt is set, now parse out the values from the terminal
       if (this.#activeCommand.promptText != null) {
         const commandLines = this._getCommandLines();
-        const hasOutput = this._getCommandOutputStatus(commandLines.length);
+        const goesOn = this._goesOnToCursor();
+        const hasOutput = !goesOn || this._getCommandOutputStatus(commandLines.length);
 
-        if (!this.#activeCommand.persistentOutput) {
+        if (goesOn && !(this.#activeCommand.persistentOutput && hasOutput)) {
           const { suggestion, preCursorCommand, postCursorCommand } = this._getCommandText(commandLines);
           this.#activeCommand.suggestionsText = suggestion;
-          this.#activeCommand.commandText = preCursorCommand + postCursorCommand.trim();
+          this.#activeCommand.commandText = preCursorCommand + postCursorCommand.trimEnd();
           this.#activeCommand.cursorTerminated = postCursorCommand.trim() == "";
         }
 

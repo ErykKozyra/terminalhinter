@@ -32,6 +32,12 @@ const keyEncodingUpgrade = new RegExp("\\u001B\\[(?:\\?9001([hl])|\\?u|[=><][\\d
 // a trailing portion of a key encoding upgrade
 // eslint-disable-next-line no-control-regex
 const partialKeyEncodingUpgrade = new RegExp("^\\u001B(?:\\[(?:\\?(?:9(?:0(?:0(?:1)?)?)?)?|[=><][\\d;]*)?)?$");
+// The marks the shell integration puts around the prompt are for this terminalhinter only. Passed on, they made one
+// more terminalhinter around it (thint on this computer, ssh to one that has it too) draw a second list.
+// eslint-disable-next-line no-control-regex
+const ownMark = new RegExp(`\\u001B\\]${ansi.IsTermOscPs};[^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)`, "g");
+// eslint-disable-next-line no-control-regex
+const partialOwnMark = /^\u001B\](?:6(?:9(?:7(?:3(?:;[^\u0007\u001B]*\u001B?)?)?)?)?)?$/;
 const carriageReturn = "\r".charCodeAt(0);
 // how long a lone Esc waits for the rest of a key sequence that the terminal or ssh sent in two pieces
 export const escapeWait = 20;
@@ -86,9 +92,12 @@ const extendedKey = (params: string, final: string, sequence: string): Key | und
   };
 };
 
-const getPartialKeyEncodingUpgrade = (input: string): string => {
+// the start of a sequence that has to go through whole, cut off at the end of a chunk: it waits for the rest
+const getPartialSequence = (input: string): string => {
   const sequenceStart = input.lastIndexOf("\u001B");
   if (sequenceStart === -1) return "";
+  const oscStart = input.lastIndexOf("\u001B]");
+  if (oscStart !== -1 && partialOwnMark.test(input.slice(oscStart))) return input.slice(oscStart);
   const suffix = input.slice(sequenceStart);
   return partialKeyEncodingUpgrade.test(suffix) ? suffix : "";
 };
@@ -150,11 +159,11 @@ export class StdioProxy {
 
   handleOutput(data: string): string {
     const input = this.#pendingOutput + data;
-    this.#pendingOutput = getPartialKeyEncodingUpgrade(input);
+    this.#pendingOutput = getPartialSequence(input);
     const completeInput = this.#pendingOutput.length === 0 ? input : input.slice(0, -this.#pendingOutput.length);
 
     return replaceBareLineFeeds(
-      completeInput.replace(keyEncodingUpgrade, (_sequence, win32Mode?: string) => {
+      completeInput.replace(ownMark, "").replace(keyEncodingUpgrade, (_sequence, win32Mode?: string) => {
         if (win32Mode != null) this.#onWin32InputMode(win32Mode === "h");
         return "";
       }),
@@ -169,6 +178,11 @@ export class StdioProxy {
     this.#pendingInput = "";
     if (remaining.length !== 0) this.#keypressInput.write(remaining);
     this.#keypressInput.destroy();
+    return this.takePendingOutput();
+  }
+
+  // the start of a sequence that still waits for its rest
+  takePendingOutput(): string {
     const pendingOutput = this.#pendingOutput;
     this.#pendingOutput = "";
     return pendingOutput;

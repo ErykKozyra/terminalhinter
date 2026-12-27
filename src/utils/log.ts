@@ -15,17 +15,17 @@ const reset = async () => {
   if (!fs.existsSync(logTarget)) {
     await fsAsync.mkdir(loggingResourcesPath, { recursive: true });
   }
-  await fsAsync.writeFile(logTarget, "");
+  await fsAsync.writeFile(logTarget, "", { mode: 0o600 });
+  await fsAsync.chmod(logTarget, 0o600);
 };
 
 const debug = (content: object) => {
   if (!logEnabled) {
     return;
   }
-  fs.appendFile(logTarget, JSON.stringify(content) + "\n", (err) => {
-    if (err != null) {
-      throw err;
-    }
+  fs.appendFile(logTarget, JSON.stringify(content) + "\n", { mode: 0o600 }, (err) => {
+    // a full disk is no reason to stop the shell
+    if (err != null) logEnabled = false;
   });
 };
 

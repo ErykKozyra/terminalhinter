@@ -24,7 +24,6 @@ export const IstermPromptEnd = IS_OSC + IstermOscPt.PromptEnded + BEL;
 export const cursorHide = CSI + "?25l";
 export const cursorShow = CSI + "?25h";
 export const cursorNextLine = CSI + "E";
-export const eraseLine = CSI + "2K";
 export const eraseViewport = CSI + "2J";
 export const resetColor = CSI + "0m";
 export const resetLine = CSI + "2K";
@@ -37,12 +36,8 @@ export const cursorForward = (count = 1) => CSI + count + "C";
 export const cursorTo = ({ x, y }: { x?: number; y?: number }) => {
   return CSI + (y ?? "") + ";" + (x ?? "") + "H";
 };
-export const deleteLinesBelow = (count = 1) => {
-  return [...Array(count).keys()].map(() => CSI + "B" + CSI + "M").join("");
-};
-export const deleteLine = (count = 1) => CSI + count + "M";
 export const scrollUp = (count = 1) => CSI + count + "S";
 export const scrollDown = (count = 1) => CSI + count + "T";
-export const eraseLinesBelow = (count = 1) => {
-  return [...Array(count).keys()].map(() => cursorNextLine + eraseLine).join("");
-};
+export const cursorUp = (count = 1) => CSI + count + "A";
+export const cursorDown = (count = 1) => CSI + count + "B";
+export const requestCursorPosition = CSI + "6n";
