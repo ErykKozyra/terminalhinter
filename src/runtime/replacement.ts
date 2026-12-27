@@ -3,7 +3,7 @@
 
 import { backspacesFor, CommandToken, parseCommand } from "./parser.js";
 import { Suggestion } from "./model.js";
-import { escapePath } from "./utils.js";
+import { escapePath, getShellWhitespaceEscapeChar } from "./utils.js";
 import { Shell } from "../utils/shell.js";
 import { characterCount } from "../utils/unicode.js";
 
@@ -20,6 +20,8 @@ const commonPrefixLength = (a: string, b: string): number => {
 
 export const calculateReplacement = (token: CommandToken | undefined, suggestion: Suggestion, shell: Shell = Shell.Bash): ReplacementAction | undefined => {
   const suggestionText = suggestion.insertValue ?? suggestion.name + " ";
+  // one more Backspace for the space after the option
+  if (suggestion.joins) return { backspaceCount: (token?.complete === false ? token.tokenLength : 0) + 1, insertText: `=${suggestionText}` };
 
   if (token == null || token.complete) {
     if (!suggestionText.trim()) return undefined;
@@ -58,6 +60,26 @@ export const applyReplacement = (action: ReplacementAction): string => {
   const [before, ...after] = action.insertText.split(cursorMark);
   const rest = after.join("");
   return "\u007F".repeat(action.backspaceCount) + before + rest + leftArrow.repeat(characterCount(rest));
+};
+
+// What Tab adds in a shell: the start all entries share, as it would stand on the line. Nothing when all of it is there.
+export const sharedReplacement = (token: CommandToken | undefined, suggestions: Suggestion[], shell: Shell): ReplacementAction | undefined => {
+  const typed = token != null && !token.complete ? token.token : "";
+  const words = suggestions.map((suggestion) => {
+    const action = calculateReplacement(token, suggestion, shell);
+    if (action == null) return typed;
+    return ((action.backspaceCount === 0 ? typed : "") + action.insertText).split(cursorMark)[0].trimEnd();
+  });
+  let shared = words.reduce((start, word) => start.slice(0, commonPrefixLength(start, word)), words[0] ?? "");
+  // a backslash belongs to the character after it
+  if (getShellWhitespaceEscapeChar(shell) === "\\" && /(?:^|[^\\])(?:\\\\)*\\$/.test(shared)) shared = shared.slice(0, -1);
+  const name = parseCommand(`x ${shared}`, shell).at(-1)?.token ?? "";
+  if (shared === "" || name.length <= typed.length || !name.toLowerCase().startsWith(typed.toLowerCase())) return;
+  if (token == null || token.complete) return { backspaceCount: 0, insertText: shared };
+  // what is typed stays when it can
+  if (!token.isQuoted && token.tokenLength === backspacesFor(typed, shell) && shared.startsWith(typed))
+    return { backspaceCount: 0, insertText: shared.slice(typed.length) };
+  return { backspaceCount: token.tokenLength, insertText: shared };
 };
 
 // characters that make a word something else when nothing protects them; bash and fish leave a name in [ ] as it is

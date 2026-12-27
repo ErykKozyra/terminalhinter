@@ -8,7 +8,7 @@ import fsAsync from "node:fs/promises";
 import path from "node:path";
 
 import { Shell } from "../../utils/shell.js";
-import { commandEnv } from "../../utils/shellEnv.js";
+import { commandEnv, isShellCommand } from "../../utils/shellEnv.js";
 import { pathCommands } from "./util.js";
 
 const words = (text: string) => text.trim().split(/\s+/);
@@ -48,6 +48,7 @@ const isProgram = async (file: string): Promise<boolean> => {
 };
 
 export const isCommand = async (word: string, shell: Shell): Promise<boolean> => {
+  if (isShellCommand(word, shell === Shell.Pwsh || shell === Shell.Powershell)) return true;
   if (process.platform === "win32") return builtins[shell]?.has(word.toLowerCase()) === true || pathCommands().has(word.toLowerCase());
   if (builtins[shell]?.has(word)) return true;
   if (!/^[\w.+-]+$/.test(word)) return false;

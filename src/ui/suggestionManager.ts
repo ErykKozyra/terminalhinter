@@ -9,7 +9,7 @@ import { Shell } from "../utils/shell.js";
 import log from "../utils/log.js";
 import { getConfig } from "../utils/config.js";
 import { activeTheme, Theme } from "./theme.js";
-import { calculateReplacement, applyReplacement, isTypedInFull } from "../runtime/replacement.js";
+import { calculateReplacement, applyReplacement, isTypedInFull, sharedReplacement } from "../runtime/replacement.js";
 import { backspacesFor, getCommandCacheKey } from "../runtime/parser.js";
 import { initializeRuntime } from "../runtime/initialize.js";
 import { hasCustomOrder } from "../runtime/order.js";
@@ -83,6 +83,15 @@ const usable = (blob: SuggestionBlob | undefined): SuggestionBlob | undefined =>
   const suggestions = blob.suggestions.filter(isUsable);
   return suggestions.length === 0 ? undefined : { ...blob, suggestions };
 };
+
+// Ends with the next key, whatever the work still waits for. Lists are made one after another, so one that waited for a
+// folder on a network drive that is gone was the last one of the tab.
+const unlessAborted = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error("the line has changed"), { name: "AbortError" }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 
 export class SuggestionManager {
   #term: ISTerm;
@@ -207,7 +216,7 @@ export class SuggestionManager {
     try {
       const { getSuggestions } = await this._getRuntime();
       abortController.signal.throwIfAborted();
-      const suggestionBlob = await getSuggestions(commandText, this.#term.cwd, this.#shell, abortController.signal);
+      const suggestionBlob = await unlessAborted(getSuggestions(commandText, this.#term.cwd, this.#shell, abortController.signal), abortController.signal);
       if (abortController.signal.aborted || ownVersion !== this.#requestVersion) {
         return false;
       }
@@ -292,18 +301,23 @@ export class SuggestionManager {
 
   private _baseline(): number {
     const token = this.#suggestBlob?.activeToken;
-    // a lone "-" means "previous" (git checkout -, git switch -, cd -), so nothing is preselected and Enter runs it
-    const typing = token != null && !token.complete && token.token.length > 0 && token.token !== "-";
+    // a lone "-" means "previous" (git checkout -, git switch -, cd -) and a lone "." this folder (git add ., docker
+    // build .): nothing is preselected and Enter runs the line, where it used to take .gitignore for the "."
+    const typing = token != null && !token.complete && token.token.length > 0 && token.token !== "-" && token.token !== ".";
     if (this.#suggestBlob?.isPathContext) return 0;
     if (!typing || this.#suggestBlob?.runsAsTyped) return -1;
     // Only an entry that starts with what you typed is preselected. One found by letters in order (`one` in
     // $OPENBLAS_NUM_THREADS) stays unselected, so Enter runs the line as you typed it; Tab still takes it.
     const top = this.#suggestBlob?.suggestions[0];
+    // a number is meant as typed: git log -n 3 took a commit that starts with 3, kill 12 a process 1234. A file or folder
+    // named by its date is still finished.
+    if (/^\d+$/.test(token.token) && top?.type !== "file" && top?.type !== "folder") return -1;
     // in a path only the part after the last slash is matched (`/us` is typed, the entry is `usr/`)
     const want = (token.isPath ? this._partialText() : token.token).toLowerCase().replace(/^['"$]/, "");
     if (token.isPath && want.length === 0) return 0;
     // the name itself, or a part after a slash (feature/login for "login"), never a word inside $SOME_VARIABLE
     const starts = (name: string) => {
+      if (token.isOption && !name.startsWith(token.token)) return false; // rg -i is not rg -I
       const lower = name.toLowerCase().replace(/^['"$]/, "");
       return lower.startsWith(want) || (/^[a-z0-9]/.test(want) && lower.split("/").some((part) => part.startsWith(want)));
     };
@@ -659,6 +673,8 @@ export class SuggestionManager {
 
   private _update(keyPress: KeyPress, allowBindings: boolean): boolean {
     const { name, shift, ctrl } = keyPress;
+    // with Alt or Shift, Enter is a line break in the command, it does not run it
+    const runsLine = name == "return" && !shift && !ctrl && !keyPress.meta;
 
     if (this.#fill != null) return this._updateFill(keyPress);
     // anything typed ends a walk with the arrows: ← moves the cursor again and Enter works as usual
@@ -704,7 +720,7 @@ export class SuggestionManager {
         return true;
       }
       this.#commandKey = "";
-      if (name == "return") {
+      if (runsLine) {
         this._recordExecution();
         this.#term.clearCommand();
       }
@@ -747,8 +763,8 @@ export class SuggestionManager {
     // the list can lag behind fast typing: if it was made for different text than what is on the line now, Enter
     // and Tab must not insert one of its entries (`git checkout fix/header` + quick Enter once inserted a branch
     // picked from the older list)
-    if (this.#suggestBlob != null && (name == "return" || name == "tab") && this._isStale()) {
-      if (name == "return") {
+    if (this.#suggestBlob != null && (runsLine || name == "tab") && this._isStale()) {
+      if (runsLine) {
         this.#suggestBlob = undefined;
         this._recordExecution();
         this.#term.clearCommand();
@@ -757,7 +773,7 @@ export class SuggestionManager {
     }
 
     if (!allowBindings || !this.#suggestBlob) {
-      if (name == "return") {
+      if (runsLine) {
         // the command is being executed
         this._recordExecution();
         this.#term.clearCommand();
@@ -786,7 +802,7 @@ export class SuggestionManager {
       if (items.length === 0) return false;
       this.#navigated = true;
       this.#activeSuggestionIdx = Math.min(this.#activeSuggestionIdx + 1, items.length - 1);
-    } else if (name == "return" && !shift && !ctrl) {
+    } else if (runsLine) {
       return this._handleEnter(items);
     } else if (name == "tab" && !shift && !ctrl && getConfig().tabBehavior === "shell" && this.#suggestBlob.mode == null) {
       if (!this._shellTab(items)) return false;
@@ -812,22 +828,9 @@ export class SuggestionManager {
     const entries = items.filter((s) => !s.execute);
     if (entries.length === 0) return false;
     if (entries.length === 1) return this._accept(entries[0]);
-    const partial = this._partialText();
-    const names = entries.map((s) => s.insertValue?.trimEnd() ?? s.name);
-    let common = names[0];
-    for (const n of names) {
-      let i = 0;
-      while (i < common.length && i < n.length && common[i] === n[i]) i++;
-      common = common.slice(0, i);
-    }
-    const token = this.#suggestBlob?.activeToken;
-    const typed = token != null && !token.complete ? token.token : "";
-    if (common.length > typed.length && common.startsWith(typed) && !token?.isPath) {
-      this.#term.write(common.slice(typed.length));
-      return true;
-    }
-    if (partial.length > 0 && common.length > partial.length && token?.isPath && common.startsWith(partial)) {
-      this.#term.write(common.slice(partial.length));
+    const shared = sharedReplacement(this.#suggestBlob?.activeToken, entries, this.#shell);
+    if (shared != null) {
+      this.#term.write(applyReplacement(shared));
       return true;
     }
     this.#navigated = true;

@@ -11,6 +11,9 @@ export type CommandToken = {
   complete: boolean;
   isOption: boolean;
   isPersistent?: boolean;
+  hasValue?: boolean; // an option with its value right after it: --pretty=short
+  isUnknown?: boolean; // an option the spec does not have
+  isArgument?: boolean; // a word that was taken as an argument of the command, not as the value of an option
   isPath?: boolean;
   isPathComplete?: boolean;
   isQuoted?: boolean; // used for any token starting with quotes
@@ -155,6 +158,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
         tokenLength: lengthOf(command.slice(readingIdx, idx)),
         complete: true,
         isOption: true,
+        ...(char === "=" ? { hasValue: true } : {}),
       });
     } else if (readingCmd && spaceRegex.test(char) && command.at(idx - 1) !== escapeChar) {
       readingCmd = false;

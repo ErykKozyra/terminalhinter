@@ -960,14 +960,14 @@ exports[`parseCommand pathWithFileSuggestion 1`] = `
   "suggestions": [
     {
       "allNames": [
-        "bash-preexec.sh",
+        "shellIntegration-env.zsh",
       ],
       "args": undefined,
       "description": undefined,
       "hidden": undefined,
       "icon": "📄",
-      "insertValue": "shell/bash-preexec.sh",
-      "name": "bash-preexec.sh",
+      "insertValue": "shell/shellIntegration-env.zsh",
+      "name": "shellIntegration-env.zsh",
       "priority": 55,
       "type": "file",
     },

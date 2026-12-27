@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { calculateReplacement, applyReplacement } from "../../runtime/replacement.js";
+import { calculateReplacement, applyReplacement, sharedReplacement } from "../../runtime/replacement.js";
 import { Suggestion } from "../../runtime/model.js";
-import { CommandToken } from "../../runtime/parser.js";
+import { CommandToken, parseCommand } from "../../runtime/parser.js";
+import { Shell } from "../../utils/shell.js";
 
 const makeSuggestion = (overrides: Partial<Suggestion> & { name: string }): Suggestion => ({
   allNames: [overrides.name],
@@ -84,5 +85,37 @@ describe("applyReplacement", () => {
   });
   test("backspace + insert", () => {
     expect(applyReplacement({ backspaceCount: 3, insertText: "status --short" })).toBe("\u007F\u007F\u007Fstatus --short");
+  });
+});
+
+// Tab as in a shell: what stands on the line after it
+describe("sharedReplacement", () => {
+  const afterTab = (shell: Shell, line: string, entries: Suggestion[]) => {
+    const token = parseCommand(line, shell).at(-1);
+    const action = sharedReplacement(token, entries, shell);
+    return action == null ? undefined : line.slice(0, line.length - action.backspaceCount) + action.insertText;
+  };
+  const names = (...all: string[]) => all.map((name) => makeSuggestion({ name }));
+  const files = (...all: [string, string][]) => all.map(([name, insertValue]) => makeSuggestion({ name, insertValue, type: "file" }));
+
+  test.each([
+    ["the shared start of subcommands", "git ch", names("checkout", "cherry", "cherry-pick"), "git che"],
+    ["nothing more in common", "git che", names("checkout", "cherry"), undefined],
+    ["a file in a folder", "cat src/s", files(["server.ts", "src/server.ts "], ["service.ts", "src/service.ts "]), "cat src/serv"],
+    [
+      "an open quote goes, the space is protected",
+      "cat 'my",
+      files(["my file one", "my\\ file\\ one "], ["my file two", "my\\ file\\ two "]),
+      "cat my\\ file\\ ",
+    ],
+    ["not half of a protected character", "cat m", files(["my(a)", "my\\(a\\) "], ["my b", "my\\ b "]), "cat my"],
+    ["letters in the other case", "cat read", files(["README.md", "README.md "], ["README.txt", "README.txt "]), "cat README."],
+    ["entries that only look alike", "cat srv", files(["server.ts", "server.ts "], ["service.ts", "service.ts "]), undefined],
+  ])("%s", (_what, line, entries, expected) => {
+    expect(afterTab(Shell.Zsh, line, entries)).toBe(expected);
+  });
+
+  test("a quoted name in PowerShell keeps its quote open", () => {
+    expect(afterTab(Shell.Pwsh, "cat my", files(["my file one", "'my file one' "], ["my file two", "'my file two' "]))).toBe("cat 'my file ");
   });
 });

@@ -1,10 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import fs from "node:fs";
+import os from "node:os";
+
 import { jest } from "@jest/globals";
 
 import { clearGeneratorState, clearImplicitGeneratorState, getGeneratorSuggestions } from "../../runtime/generatorCache.js";
-import { getGeneratorQueryTerm } from "../../runtime/generator.js";
+import { executeGenerator, getGeneratorQueryTerm } from "../../runtime/generator.js";
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -209,4 +212,32 @@ test("reuses a generator when a path query moves past a delimiter", async () => 
   await getGeneratorSuggestions(generator, ["tool", "folder/e"], "folder/e", process.cwd(), false);
 
   expect(calls).toBe(1);
+});
+
+describe("the programs a spec asks", () => {
+  // what a program printed comes back as the names of the list
+  const printed = (script: string, given: { cwd?: string } = {}): Fig.Generator => ({
+    custom: async (_tokens, execute) => {
+      const { stdout } = await execute({ command: "node", args: ["-e", script], ...given });
+      return [{ name: stdout }];
+    },
+  });
+  const folder = fs.realpathSync(os.tmpdir());
+  const where = "console.log(process.cwd())";
+
+  test("run in the folder of the line, not in the one thint was started in", async () => {
+    expect(folder).not.toBe(process.cwd());
+    expect(await executeGenerator(printed(where), ["tool", ""], folder)).toEqual([{ name: folder }]);
+  });
+
+  test("unless the spec names another one", async () => {
+    expect(await executeGenerator(printed(where, { cwd: process.cwd() }), ["tool", ""], folder)).toEqual([{ name: process.cwd() }]);
+  });
+
+  test("give what they print without the line breaks around it, a space at the start stays", async () => {
+    const lines = "console.log(String.fromCharCode(10)+String.fromCharCode(32)+1+String.fromCharCode(13,10)+2)";
+    expect(await executeGenerator(printed(lines), ["tool", ""], folder)).toEqual([{ name: " 1\n2" }]);
+    const script: Fig.Generator = { script: ["node", "-e", lines], splitOn: "\n" };
+    expect(await executeGenerator(script, ["tool", ""], folder)).toEqual([{ name: " 1" }, { name: "2" }]);
+  });
 });

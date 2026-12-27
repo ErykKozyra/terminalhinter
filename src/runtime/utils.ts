@@ -85,6 +85,11 @@ export const folderAtStart = (value: string, shell: Shell): { text: string; fold
   return folder ? { text, folder } : undefined;
 };
 
+// A file name that is something else when a word begins with it gets ./ in front: ~ and $HOME are your home folder
+// (rm -rf ~/ for a folder somebody called ~), -rf is an option, =ls a program in zsh.
+export const asFileName = (name: string, shell: Shell): string =>
+  /^[-~=]/.test(name) || folderAtStart(name, shell) != null ? `.${getPathSeparator(shell)}${name}` : name;
+
 // A name the way it has to be typed for the shell to read it as one word, whatever is in it: a space, an apostrophe,
 // the ( ) and [ ] of Next.js folders, a $( ) somebody put in the name of a branch.
 export const escapePath = (value: string | undefined, shell: Shell): string | undefined => {
@@ -122,6 +127,32 @@ export const escapeValue = (value: string, shell: Shell): string => {
   return special.test(value) || lone(`'`) || lone(`"`) ? escapePath(value, shell) ?? value : value;
 };
 
+// What a command printed (branches, containers, processes) is a name: nothing in it is for the shell to read, no $ and
+// no [ ]. Only a whole $VARIABLE, offered after echo or unset, stays one.
+export const escapeOutput = (value: string, shell: Shell): string => {
+  if (isQuoted(value, `"`) || isQuoted(value, `'`) || /^\$(\w+|\{\w+\}|env:\w+)$/.test(value)) return value;
+  const powershell = shell === Shell.Pwsh || shell === Shell.Powershell;
+  const special = powershell ? /[$*?[]|^#/ : /[$\\*?![]|^#|\{[^}]*(,|\.\.)/;
+  return special.test(value) ? escapePath(value, shell) ?? value : escapeValue(value, shell);
+};
+
+// A file name the way git prints it when something in it needs quotes: \", \\, and in older versions \303\251 for é
+export const fromGit = (name: string): string => {
+  if (!name.includes("\\")) return name;
+  const bytes = Buffer.from(name.replace(/^"|"$/g, "")).toString("latin1");
+  const plain = bytes.replace(/\\([0-7]{3}|.)/g, (_, code: string) =>
+    code.length === 3 ? String.fromCharCode(parseInt(code, 8)) : { t: "\t", n: "\n" }[code] ?? code,
+  );
+  return Buffer.from(plain, "latin1").toString("utf8");
+};
+
+// Git writes a name with ż or é in it as "\305\274" unless it is told not to, and then the name on the line was one no
+// program could find. Git before 2.31 does not read these.
+const withPlainGitNames = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const count = Number(env.GIT_CONFIG_COUNT) || 0;
+  return { ...env, GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "core.quotePath", [`GIT_CONFIG_VALUE_${count}`]: "false" };
+};
+
 // what timeout(1) gives for a command it stopped
 const timedOutStatus = 124;
 
@@ -141,7 +172,7 @@ export const buildExecuteShellCommand =
     // An interactive shell started here (for the alias list) is not one more tab: ISTERM alone keeps terminalhinter out
     // of it, and without the number of the window it leaves the session files of Terminal.app alone
     const quiet = { ISTERM: "1", ISTERM_TTY: undefined, TERM_SESSION_ID: undefined };
-    const options = { cwd, env: { ...commandEnv(), ...env, ...quiet }, shell: executionShell, signal, detached };
+    const options = { cwd, env: { ...withPlainGitNames(commandEnv()), ...env, ...quiet }, shell: executionShell, signal, detached };
     const child = executionShell != null ? spawn(line, options) : spawn(command, escapedArgs, options);
     let stdout = "";
     let stderr = "";

@@ -9,11 +9,11 @@ import { getGeneratorQueryTerm } from "./generator.js";
 import { runTemplates } from "./template.js";
 import { Suggestion, SuggestionBlob } from "./model.js";
 import log from "../utils/log.js";
-import { escapePath, escapeValue } from "./utils.js";
+import { asFileName, escapeOutput, escapePath, escapeValue, fromGit } from "./utils.js";
 import { addPathSeparator, endsWithPathSeparator, getPathDirname, removePathSeparator, Shell } from "../utils/shell.js";
 import { getConfig } from "../utils/config.js";
 import { contextOf, frecency } from "./history.js";
-import { orderRank } from "./order.js";
+import { orderAfter } from "./order.js";
 
 export enum SuggestionIcons {
   File = "📄",
@@ -64,7 +64,9 @@ export const formatArgs = (suggestion: unknown): string | undefined => {
       const name = (a.name ?? "arg") + (a.isVariadic ? "..." : "");
       return a.isOptional ? `[${name}]` : `<${name}>`;
     });
-  return parts.length === 0 ? undefined : parts.join(" ");
+  if (parts.length === 0) return;
+  // ls --color=always: its value comes after a =, and on its own the option is whole
+  return (suggestion as Fig.Option).requiresSeparator ? `=${parts.join(" ")}` : parts.join(" ");
 };
 
 const getLong = (suggestion: Fig.SingleOrArray<string>): string => {
@@ -75,13 +77,16 @@ const getPathy = (type: Fig.SuggestionType | undefined): boolean => {
   return type === "file" || type === "folder";
 };
 
+// (next dev has an option with a hole among its names)
+const namesOf = (name: Fig.SingleOrArray<string>): string[] => (name instanceof Array ? name : [name]).filter((n) => n != null);
+
 const toSuggestion = (suggestion: Fig.Suggestion, name?: string, type?: Fig.SuggestionType): Suggestion | undefined => {
   if (suggestion.name == null) return;
   return {
     name: name ?? getLong(suggestion.name),
     description: suggestion.description,
     icon: getIcon(suggestion.icon, type ?? suggestion.type),
-    allNames: suggestion.name instanceof Array ? suggestion.name : [suggestion.name],
+    allNames: namesOf(suggestion.name),
     priority: getSuggestionPriority(suggestion),
     insertValue: suggestion.insertValue,
     type: suggestion.type,
@@ -220,24 +225,22 @@ const matchesName = (name: string, query: string, filterStrategy: FilterStrategy
 
 // Scores each suggestion by your history in this spot: the context is the words before the one being typed, paths
 // are compared as absolute paths (see history.ts).
-const historyScore =
-  (allTokens: CommandToken[], cwd: string) =>
-  (s: Suggestion): number => {
-    const before = allTokens.at(-1)?.complete === false ? allTokens.slice(0, -1) : allTokens;
-    const context = contextOf(before);
+const wordsBefore = (allTokens: CommandToken[]) => contextOf(allTokens.at(-1)?.complete === false ? allTokens.slice(0, -1) : allTokens);
+
+const historyScore = (allTokens: CommandToken[], cwd: string) => {
+  const context = wordsBefore(allTokens);
+  return (s: Suggestion): number => {
     if (getPathy(s.type)) return frecency(context, path.join(cwd, removePathSeparator(s.insertValue ?? s.name)));
     // `pnpm i` counts for install too
     const names = new Set([(s.insertValue ?? s.name).trim(), ...s.allNames]);
     return Math.max(...[...names].map((n) => frecency(context, n)));
   };
+};
 
-const orderRankOf =
-  (allTokens: CommandToken[]) =>
-  (s: Suggestion): number | undefined => {
-    if (getPathy(s.type)) return undefined;
-    const before = allTokens.at(-1)?.complete === false ? allTokens.slice(0, -1) : allTokens;
-    return orderRank(contextOf(before), s.name);
-  };
+const orderRankOf = (allTokens: CommandToken[]) => {
+  const placeOf = orderAfter(wordsBefore(allTokens));
+  return (s: Suggestion): number | undefined => (getPathy(s.type) ? undefined : placeOf(s.name));
+};
 
 function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string>; type?: Fig.SuggestionType | undefined }>(
   suggestions: T[],
@@ -250,7 +253,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
   return suggestions
     .map((s) => {
       if (s.name == null) return;
-      const names = s.name instanceof Array ? s.name : [s.name];
+      const names = namesOf(s.name);
       // prefer the alias that matches best: prefix, then substring, then in-order characters
       const matchedName =
         names.find((n) => n.toLowerCase().startsWith(query)) ??
@@ -276,6 +279,38 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
 
 type FilterStrategy = "fuzzy" | "prefix" | "default";
 
+// An entry from the output of a command, with what goes on the line for it when that is not its name. The files git add,
+// git restore and git diff offer come from the git spec the way git writes them: in quotes, a renamed one with both names.
+// Behind a folder (git add src/) git was asked in there, so its files are completed like any other path, and what it
+// calls ../ or ./ is not in that folder.
+const forLine = (suggestion: Fig.Suggestion, shell: Shell, inFolder: boolean): Fig.Suggestion => {
+  const { name, insertValue, type, description } = suggestion;
+  if (typeof name !== "string" || getPathy(type)) return suggestion;
+  const named = (file: string, value: string, more?: Fig.Suggestion): Fig.Suggestion => ({
+    ...suggestion,
+    name: file,
+    ...(value !== file || insertValue != null ? { insertValue: value } : {}),
+    ...more,
+  });
+  const typed = (file: string) => escapePath(asFileName(file, shell), shell) ?? file;
+  if (description === "Staged file" && insertValue?.endsWith(name)) {
+    const file = fromGit(name);
+    return named(file, insertValue.slice(0, -name.length) + typed(file));
+  }
+  if (insertValue != null) return suggestion;
+  if (description === "Changed file" || description === "Changed tracked files") {
+    const [file, before] = name.split(" -> ").map(fromGit).reverse();
+    const more = before == null ? {} : { description: `${description}, was ${before}` };
+    if (!inFolder) return named(file, typed(file), more);
+    return { ...suggestion, ...more, name: /^\.\.?\//.test(file) ? undefined : file, type: file.endsWith("/") ? "folder" : "file" };
+  }
+  if (description === "Wildcard" && name.endsWith("*")) {
+    const start = fromGit(name.slice(0, -1).replace(/^"/, ""));
+    return named(`${start}*`, start === "" ? "*" : `${typed(start)}*`);
+  }
+  return named(name, escapeOutput(name, shell));
+};
+
 const generatorSuggestions = async (
   generator: Fig.SingleOrArray<Fig.Generator> | undefined,
   allTokens: CommandToken[],
@@ -287,7 +322,9 @@ const generatorSuggestions = async (
   signal?: AbortSignal,
 ): Promise<Suggestion[]> => {
   const generators = generator instanceof Array ? generator : generator ? [generator] : [];
-  const activeToken = allTokens.at(-1)?.complete === false ? allTokens.at(-1)?.token ?? "" : "";
+  const lastToken = allTokens.at(-1);
+  const activeToken = lastToken?.complete === false ? lastToken.token : "";
+  const inFolder = activeToken !== "" && lastToken?.isPath === true;
   // the specs are written for Fig, which ends the words with the one being typed, "" right after a space: kubectl's
   // `get pods ` asks for the names of the word before the last one, and without the "" it asked for `get get`
   const tokens = [...allTokens.map((t) => t.token), ...(activeToken === "" ? [""] : [])];
@@ -296,13 +333,10 @@ const generatorSuggestions = async (
     await Promise.all(
       generators.map(async (generator) =>
         filter<Fig.Suggestion>(
-          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => {
-            const { name, insertValue, type } = suggestion;
-            // a value with a space (a process name for killall) would become several words, stash@{0} means something
-            // else to PowerShell
-            const typed = insertValue == null && typeof name === "string" && !getPathy(type) ? escapeValue(name, shell) : name;
-            return { ...suggestion, priority: suggestion.priority ?? 60, ...(typed !== name && typeof typed === "string" ? { insertValue: typed } : {}) };
-          }),
+          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => ({
+            ...forLine(suggestion, shell, inFolder),
+            priority: suggestion.priority ?? 60,
+          })),
           filterStrategy,
           generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken),
           undefined,
@@ -326,8 +360,13 @@ const suggestionSuggestions = (
   suggestions: (string | Fig.Suggestion)[] | undefined,
   filterStrategy: FilterStrategy | undefined,
   partialCmd: string | undefined,
+  shell: Shell,
 ): Suggestion[] => {
-  const cleanedSuggestions = suggestions?.map((s) => (typeof s === "string" ? { name: s } : s)) ?? [];
+  const cleanedSuggestions =
+    suggestions
+      ?.map((s) => (typeof s === "string" ? { name: s } : s))
+      // curl -H Content-Type: application/json was two words
+      .map((s) => (typeof s.name === "string" && s.insertValue == null && /\s/.test(s.name) ? { ...s, insertValue: escapeValue(s.name, shell) } : s)) ?? [];
   return filter<Fig.Suggestion>(cleanedSuggestions ?? [], filterStrategy, partialCmd, undefined);
 };
 
@@ -365,7 +404,7 @@ function adjustPathSuggestions(
     const insertValue = s.type == "folder" || specialPathy ? addPathSeparator(rawInsertValue, shell) : rawInsertValue;
     const partialDir = getPathDirname(partialToken?.token ?? "", shell);
     const isPartialTokenPath = partialToken?.isPath && endsWithPathSeparator(partialDir, shell);
-    const fullPath = isPartialTokenPath ? `${partialDir}${insertValue}` : insertValue;
+    const fullPath = isPartialTokenPath ? `${partialDir}${insertValue}` : specialPathy ? insertValue : asFileName(insertValue, shell);
     return pathy ? { ...s, insertValue: escapePath(fullPath, shell), name: removePathSeparator(s.name) } : s;
   });
 }
@@ -385,7 +424,7 @@ const keepPathMatches = (suggestions: Suggestion[], partialToken: CommandToken |
 const removeAcceptedSuggestions = (suggestions: Suggestion[], acceptedTokens: CommandToken[], partialCmd: string | undefined): Suggestion[] => {
   const seen = new Set<string>(acceptedTokens.map((t) => t.token));
   const used = (s: Suggestion) => s.allNames.some((n) => seen.has(n));
-  const kept = suggestions.filter((s) => !used(s) || (s.name.startsWith("-") && s.args?.startsWith("<") === true));
+  const kept = suggestions.filter((s) => !used(s) || (s.name.startsWith("-") && /^=?</.test(s.args ?? "")));
   return /[^-]/.test(partialCmd ?? "") ? kept : [...kept.filter((s) => !used(s)), ...kept.filter(used)];
 };
 
@@ -395,7 +434,8 @@ const removeDuplicateSuggestion = (suggestions: Suggestion[]): Suggestion[] => {
   const kept = new Map<string, Suggestion>();
   for (const s of suggestions) {
     // a snippet called like a command (`deploy`, `kill`) stays next to the command instead of hiding it or being hidden
-    const key = s.kind === "snippet" ? `\u0000snippet:${s.name}` : s.name;
+    // git calls a new folder newdir/, the folder itself is there as newdir
+    const key = s.kind === "snippet" ? `\u0000snippet:${s.name}` : removePathSeparator(s.name);
     const first = kept.get(key);
     if (first == null) kept.set(key, s);
     else if (first.kind == null && s.kind != null) kept.set(key, s);
@@ -416,6 +456,34 @@ const removeEmptySuggestion = (suggestions: Suggestion[]): Suggestion[] => {
   return suggestions.filter((s) => s.name.length > 0);
 };
 
+// Enter runs the line although the list has a longer word: this one is a new name (mkdir src/comp next to src/components,
+// the specs mark such files and folders with suggestCurrentToken; git tag v2 next to v2.0) or follows an option the spec
+// does not know.
+const isMeantAsTyped = (
+  argument: Fig.Arg | undefined,
+  partialToken: CommandToken | undefined,
+  acceptedTokens: CommandToken[],
+  allTokens: CommandToken[],
+): boolean => {
+  if (partialToken == null || partialToken.isOption) return false;
+  const [root, subcommand, ...rest] = allTokens.map((t) => t.token);
+  const namesTag = root === "git" && subcommand === "tag" && !rest.some((word) => /^(-[dlv]|--(delete|list|verify))$/.test(word));
+  const namesFile = argument?.suggestCurrentToken === true && argument.template != null;
+  return acceptedTokens.at(-1)?.isUnknown === true || namesFile || namesTag;
+};
+
+// From some word on the rest of the line is for another program, and so are its options: python3 main.py -o, docker run
+// -it node node -v, ssh server ls -l. The specs say so for scripts and commands, not for these.
+const takesOwnOptions = (subcommand: Fig.Subcommand, acceptedTokens: CommandToken[], allTokens: CommandToken[]): boolean => {
+  const given = acceptedTokens.filter((t) => t.isArgument).length;
+  const args = subcommand.args instanceof Array ? subcommand.args : subcommand.args ? [subcommand.args] : [];
+  if (args.slice(0, given).some((a) => a.isScript || a.isCommand)) return false;
+  const root = allTokens.at(0)?.token ?? "";
+  if (root === "ssh") return given < 2;
+  const runsInContainer = ["docker", "podman", "nerdctl", "docker-compose"].includes(root) && ["run", "exec"].includes(getLong(subcommand.name));
+  return !runsInContainer || given === 0;
+};
+
 export const getSubcommandDrivenRecommendation = async (
   subcommand: Fig.Subcommand,
   persistentOptions: Fig.Option[],
@@ -432,6 +500,8 @@ export const getSubcommandDrivenRecommendation = async (
   // every argument is given: only options are left to offer (git push origin main --force)
   const onlyOptions = argsDepleted && argsFromSubcommand;
   if (onlyOptions && !partialToken?.isOption) return;
+  const ownOptions = takesOwnOptions(subcommand, acceptedTokens, allTokens);
+  if (onlyOptions && !ownOptions) return;
   let partialCmd = partialToken?.token;
   if (partialToken?.isPath) {
     partialCmd = partialToken.isPathComplete ? "" : path.basename(partialCmd ?? "");
@@ -443,16 +513,18 @@ export const getSubcommandDrivenRecommendation = async (
   const allOptions = persistentOptions.concat(subcommand.options ?? []);
 
   if (!argsFromSubcommand) suggestions.push(...subcommandSuggestions(subcommand.subcommands, subcommand.filterStrategy, partialCmd));
-  if (!argsFromSubcommand || onlyOptions) suggestions.push(...optionSuggestions(allOptions, acceptedTokens, subcommand.filterStrategy, partialCmd));
+  if ((!argsFromSubcommand || onlyOptions) && ownOptions)
+    suggestions.push(...optionSuggestions(allOptions, acceptedTokens, subcommand.filterStrategy, partialCmd));
   if (argLength != 0 && !onlyOptions) {
     const activeArg = subcommand.args instanceof Array ? subcommand.args[0] : subcommand.args;
     const debounce = activeArg?.debounce === true;
     suggestions.push(...(await generatorSuggestions(activeArg?.generators, allTokens, activeArg?.filterStrategy, partialCmd, cwd, debounce, shell, signal)));
-    suggestions.push(...suggestionSuggestions(activeArg?.suggestions, activeArg?.filterStrategy, partialCmd));
+    suggestions.push(...suggestionSuggestions(activeArg?.suggestions, activeArg?.filterStrategy, partialCmd, shell));
     suggestions.push(...(await templateSuggestions(activeArg?.template, activeArg?.filterStrategy, partialCmd, cwd, signal)));
   }
 
   return {
+    ...(isMeantAsTyped([subcommand.args].flat().at(0), partialToken, acceptedTokens, allTokens) ? { runsAsTyped: true } : {}),
     suggestions: removeDuplicateSuggestion(
       removeEmptySuggestion(
         removeHiddenSuggestions(
@@ -497,18 +569,25 @@ export const getArgDrivenRecommendation = async (
   const activeArg = args[0];
   const allOptions = persistentOptions.concat(subcommand.options ?? []);
   const debounce = activeArg?.debounce === true;
-  const suggestions = [
+  const suggestions: Suggestion[] = [
     ...(await generatorSuggestions(args[0].generators, allTokens, activeArg?.filterStrategy, partialCmd, cwd, debounce, shell, signal)),
-    ...suggestionSuggestions(args[0].suggestions, activeArg?.filterStrategy, partialCmd),
+    ...suggestionSuggestions(args[0].suggestions, activeArg?.filterStrategy, partialCmd, shell),
     ...(await templateSuggestions(args[0].template, activeArg?.filterStrategy, partialCmd, cwd, signal)),
   ];
 
+  const option = acceptedTokens.at(-1);
+  const optionSpec =
+    option?.isOption && !option.hasValue ? allOptions.find((o) => (o.name instanceof Array ? o.name : [o.name]).includes(option.token)) : undefined;
+  if (optionSpec?.requiresSeparator) suggestions.forEach((s) => (s.joins = true));
+
   if (activeArg.isOptional || (activeArg.isVariadic && variadicArgBound)) {
     suggestions.push(...subcommandSuggestions(subcommand.subcommands, activeArg?.filterStrategy, partialCmd));
-    suggestions.push(...optionSuggestions(allOptions, acceptedTokens, activeArg?.filterStrategy, partialCmd));
+    if (takesOwnOptions(subcommand, acceptedTokens, allTokens))
+      suggestions.push(...optionSuggestions(allOptions, acceptedTokens, activeArg?.filterStrategy, partialCmd));
   }
 
   return {
+    ...(isMeantAsTyped(activeArg, partialToken, acceptedTokens, allTokens) ? { runsAsTyped: true } : {}),
     suggestions: removeDuplicateSuggestion(
       removeEmptySuggestion(
         removeHiddenSuggestions(

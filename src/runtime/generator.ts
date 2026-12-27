@@ -23,12 +23,23 @@ const getGeneratorContext = (cwd: string): Fig.GeneratorContext => {
   };
 };
 
+// The output the specs were written for has no line breaks around it. With the one at the end npm uninstall looked for
+// its package.json in a folder that does not exist. Spaces at the start stay: in " M src/a.ts" the first one says that
+// the file is not staged yet, and without it the only changed file stood behind every folder after git add.
+const withoutOuterBreaks = (text: string): string => text.replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
+
 export const executeGenerator = async (generator: Fig.Generator, tokens: string[], cwd: string, signal?: AbortSignal): Promise<Fig.Suggestion[]> => {
   const generatorTiming = startTiming();
   try {
     signal?.throwIfAborted();
     const { script, postProcess, scriptTimeout, splitOn, custom, template, filterTemplateSuggestions } = generator;
-    const executeShellCommand = buildExecuteShellCommand(scriptTimeout ?? 5000, signal);
+    const run = buildExecuteShellCommand(scriptTimeout ?? 5000, signal);
+    // A program a spec asks without naming a folder runs in yours: thint itself stays where the tab was opened, so after
+    // a cd git branch -d and cargo run --bin listed what is there.
+    const executeShellCommand: Fig.ExecuteCommandFunction = async (input) => {
+      const output = await run({ ...input, cwd: input.cwd ?? cwd });
+      return { ...output, stdout: withoutOuterBreaks(output.stdout), stderr: withoutOuterBreaks(output.stderr) };
+    };
     const suggestions: Fig.Suggestion[] = [];
 
     if (script) {
@@ -37,7 +48,7 @@ export const executeGenerator = async (generator: Fig.Generator, tokens: string[
         ? await executeShellCommand({ command: shellInput.at(0) ?? "", args: shellInput.slice(1), cwd })
         : await executeShellCommand({ ...shellInput, cwd });
 
-      const scriptStdout = scriptOutput.stdout.trim();
+      const scriptStdout = scriptOutput.stdout.trimEnd();
       if (postProcess) {
         suggestions.push(...postProcess(scriptStdout, tokens));
       } else if (splitOn) {

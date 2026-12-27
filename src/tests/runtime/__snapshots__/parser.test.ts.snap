@@ -438,6 +438,7 @@ exports[`parseCommand [bash] cmd --flag= 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -455,6 +456,7 @@ exports[`parseCommand [bash] cmd --flag="" 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -479,6 +481,7 @@ exports[`parseCommand [bash] cmd --flag="value"  1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -503,6 +506,7 @@ exports[`parseCommand [bash] cmd --flag='' 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -527,6 +531,7 @@ exports[`parseCommand [bash] cmd --flag='value'  1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -551,6 +556,7 @@ exports[`parseCommand [bash] cmd --flag=value 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "--flag",
     "tokenLength": 6,
@@ -672,6 +678,7 @@ exports[`parseCommand [bash] cmd -f= 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "-f",
     "tokenLength": 2,
@@ -689,6 +696,7 @@ exports[`parseCommand [bash] cmd -f="value"  1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "-f",
     "tokenLength": 2,
@@ -713,6 +721,7 @@ exports[`parseCommand [bash] cmd -f='' 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "-f",
     "tokenLength": 2,
@@ -737,6 +746,7 @@ exports[`parseCommand [bash] cmd -f='val 1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "-f",
     "tokenLength": 2,
@@ -761,6 +771,7 @@ exports[`parseCommand [bash] cmd -f=value  1`] = `
   },
   {
     "complete": true,
+    "hasValue": true,
     "isOption": true,
     "token": "-f",
     "tokenLength": 2,

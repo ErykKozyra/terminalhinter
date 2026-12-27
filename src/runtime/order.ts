@@ -48,11 +48,14 @@ const save = (orders: Orders) => {
   }
 };
 
-// position you gave this entry after these words, or undefined when you never placed it
-export const orderRank = (context: string, name: string): number | undefined => {
-  const index = load()[context]?.indexOf(name) ?? -1;
-  return index === -1 ? undefined : index;
+// The position you gave an entry after these words, or undefined when you never placed it. The file is looked at once
+// for a whole list, not for each entry: with 8,000 branches that took 50 ms at every key.
+export const orderAfter = (context: string): ((name: string) => number | undefined) => {
+  const places = new Map((load()[context] ?? []).map((name, index) => [name, index]));
+  return (name) => places.get(name);
 };
+
+export const orderRank = (context: string, name: string): number | undefined => orderAfter(context)(name);
 
 // `names` is the list as it should look from the top; entries not in it keep their usual place after them
 export const setOrder = (context: string, names: string[]) => {

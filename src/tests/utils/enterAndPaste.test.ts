@@ -76,6 +76,28 @@ describe("Enter", () => {
     expect(all(written)).toBe("\r");
   });
 
+  test.each([
+    ["git add .", ".hidden-note"],
+    ["git log -n 3", "3297f7e"],
+    ["git commit -s", "-S"],
+    ["mkdir src/comp", "src/components"],
+  ])("runs %s although the list has %s", async (line, name) => {
+    const more = line.startsWith("mkdir") ? { runsAsTyped: true } : {};
+    const { press, written, text } = await open(line, [entry(name)], more);
+    expect(text()).toContain(name);
+    await press("\r");
+    expect(all(written)).toBe("\r");
+  });
+
+  test("with Alt or Shift is a line break: nothing is taken from the list, nothing ran", async () => {
+    for (const sequence of ["\u001b\r", "\u001b[13;2u", "\u001b[27;2;13~"]) {
+      const { press, written, recorded } = await open("git sta", [entry("status")]);
+      await press(sequence);
+      expect(all(written)).toBe(sequence);
+      expect(recorded).toEqual([]);
+    }
+  });
+
   test("starts a snippet typed in full", async () => {
     const { press, written, text } = await open("tagit", [
       entry("tagit", { kind: "snippet", snippet: "git tag v{{version}}", description: "git tag v<version>" }),

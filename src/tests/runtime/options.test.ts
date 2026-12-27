@@ -9,6 +9,7 @@ import path from "node:path";
 
 import { recordCommand, resetHistory } from "../../runtime/history.js";
 import { parseCommand } from "../../runtime/parser.js";
+import { applyReplacement, calculateReplacement } from "../../runtime/replacement.js";
 import { getSuggestions } from "../../runtime/runtime.js";
 import { unpackResources } from "../../utils/node.js";
 import { Shell } from "../../utils/shell.js";
@@ -81,4 +82,46 @@ test("a script counts as used although a folder has its name", async () => {
   for (let i = 0; i < 3; i++) recordCommand(parseCommand("npm run build ", Shell.Zsh), root);
   expect((await names("npm run "))[0]).toBe("build");
   resetHistory();
+});
+
+const othersOptions = ["python3 main.py -", "docker run -it node node -", "ssh server ls -"];
+test.each(othersOptions)("%s offers nothing: the options are those of the other program", async (line) => {
+  expect(await names(line)).toEqual([]);
+});
+
+test("before the other program there are options", async () => {
+  expect(await names("docker run --r")).toContain("--rm");
+  expect(await names("ssh -")).toContain("-p");
+  // of a program the list knows it has the options too
+  expect(await names("docker exec web ls -")).toContain("-l");
+});
+
+test("after -- come files, and no options", async () => {
+  expect(await names("git checkout -- no")).toContain("notes.txt");
+  expect(await names("rm -- -")).toEqual([]);
+});
+
+test("a spec with a hole among the names of an option does not break the list", async () => {
+  expect(await names("next dev --")).toContain("--hostname");
+});
+
+test("a value goes behind the = when the option takes it only that way", async () => {
+  const blob = await getSuggestions("ls --color ", root, Shell.Zsh);
+  const always = blob?.suggestions.find((s) => s.name === "always");
+  if (process.platform === "darwin") expect(always).toBeDefined();
+  if (always != null) expect(applyReplacement(calculateReplacement(blob?.activeToken, always, Shell.Zsh)!)).toBe("\u007F=always ");
+});
+
+// next to build/ and notes.txt
+const runsAsTyped: [string, boolean][] = [
+  ["mkdir bu", true],
+  ["mkdir -p bu", true],
+  ["touch bu", true],
+  ["git --nobody-knows-this sta", true],
+  ["cat no", false],
+  ["cd bu", false],
+  ["rm no", false],
+];
+test.each(runsAsTyped)("%s is a word of its own: %s", async (line, expected) => {
+  expect((await getSuggestions(line, root, Shell.Zsh))?.runsAsTyped === true).toBe(expected);
 });

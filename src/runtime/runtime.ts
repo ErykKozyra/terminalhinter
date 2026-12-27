@@ -366,9 +366,28 @@ const getOption = (activeToken: CommandToken, options: Fig.Option[]): Fig.Option
   return options.find((o) => (typeof o.name === "string" ? o.name === activeToken.token : o.name.includes(activeToken.token)));
 };
 
-// -xzf is -x -z -f: the last letter can take the next word as its value
-const lastOfBundle = (token: CommandToken, options: Fig.Option[]): Fig.Option | undefined =>
-  /^-[A-Za-z]{2,}$/.test(token.token) ? getOption({ ...token, token: `-${token.token.at(-1)}` }, options) : undefined;
+// -xzf is -x -z -f: the last letter can take the next word as its value. Not in -DskipTests, where the letters are the
+// value of the first one, or a word of their own.
+const lastOfBundle = (token: CommandToken, options: Fig.Option[]): Fig.Option | undefined => {
+  if (!/^-[A-Za-z]{2,}$/.test(token.token)) return;
+  const letters = [...token.token.slice(1)].map((letter) => getOption({ ...token, token: `-${letter}` }, options));
+  return letters.slice(0, -1).every((option) => option != null && option.args == null) ? letters.at(-1) : undefined;
+};
+
+// The way on past an option that is not in the spec as it is written. What comes right after its = is its value
+// (--pretty=short); while that is being typed there is nothing to offer. The word after a space can be its value too
+// (find . -type d), so the option is marked and Enter runs that word as typed. After -- come no options any more.
+const pastOption = (tokens: CommandToken[], subcommand: Fig.Subcommand, persistentOptions: Fig.Option[]) => {
+  const [option, value] = tokens;
+  if (option.token === "--") return { rest: tokens.slice(1), option, subcommand: { ...subcommand, options: [] }, persistentOptions: [] };
+  if (option.hasValue && value?.complete !== true) return;
+  const options = persistentOptions.concat(subcommand.options ?? []);
+  // -rfv, or a value written right behind the letter it is for: -DskipTests, -j8, -p8080:80
+  const isKnown = lastOfBundle(option, options) != null || getOption({ ...option, token: option.token.slice(0, 2) }, options)?.args != null;
+  // a lone - is no option but the standard input, or the last branch
+  const isUnknown = !isKnown && !option.hasValue && option.token !== "-";
+  return { rest: tokens.slice(option.hasValue ? 2 : 1), option: { ...option, isUnknown }, subcommand, persistentOptions };
+};
 
 // tar -x, gpg --encrypt, cmake --build: what to do is an option there, and the spec has it as a subcommand. In tar -xzf
 // the letters after the first are options of that one.
@@ -449,34 +468,32 @@ const runArg = async (
   }
 
   const activeToken = tokens[0];
-  // a known option in the middle of a variadic argument (`turbo run build --filter web`) is still an option
-  if (activeToken.isOption && args.at(0)?.isVariadic && !args.every((a) => a.isOptional)) {
+  const allOptional = args.every((a) => a.isOptional);
+  // an option in the middle of a variadic argument (`turbo run build --filter web`) is still an option
+  if (activeToken.isOption && (allOptional || args[0].isVariadic)) {
     const option = getOption(activeToken, persistentOptions.concat(subcommand.options ?? []));
     if (option != null) {
       return runOption(tokens, allTokens, option, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
     }
-  }
-  if (args.every((a) => a.isOptional)) {
-    if (activeToken.isOption) {
-      const option = getOption(activeToken, persistentOptions.concat(subcommand.options ?? []));
-      if (option != null) {
-        return runOption(tokens, allTokens, option, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
-      }
+    if (allOptional || !fromOption) {
+      const past = pastOption(tokens, subcommand, persistentOptions);
+      if (past == null) return;
       return runArg(
-        tokens.slice(1),
+        past.rest,
         allTokens,
         args,
-        subcommand,
+        past.subcommand,
         cwd,
         shell,
-        persistentOptions,
-        acceptedTokens.concat(activeToken),
+        past.persistentOptions,
+        acceptedTokens.concat(past.option),
         fromOption,
         fromVariadic,
         signal,
       );
     }
-
+  }
+  if (allOptional) {
     const nextSubcommand = await genSubcommand(activeToken.token, subcommand, signal);
     if (nextSubcommand != null) {
       return runSubcommand(
@@ -495,8 +512,9 @@ const runArg = async (
   }
 
   const activeArg = args[0];
+  const accepted = acceptedTokens.concat(fromOption ? activeToken : { ...activeToken, isArgument: true });
   if (activeArg.isVariadic) {
-    return runArg(tokens.slice(1), allTokens, args, subcommand, cwd, shell, persistentOptions, acceptedTokens.concat(activeToken), fromOption, true, signal);
+    return runArg(tokens.slice(1), allTokens, args, subcommand, cwd, shell, persistentOptions, accepted, fromOption, true, signal);
   } else if (activeArg.isCommand) {
     if (tokens.length <= 0) {
       return;
@@ -507,19 +525,7 @@ const runArg = async (
     if (subcommand == null) return;
     return runSubcommand(tokens.slice(1), allTokens, subcommand, cwd, shell, undefined, undefined, undefined, undefined, signal);
   }
-  return runArg(
-    tokens.slice(1),
-    allTokens,
-    args.slice(1),
-    subcommand,
-    cwd,
-    shell,
-    persistentOptions,
-    acceptedTokens.concat(activeToken),
-    fromOption,
-    false,
-    signal,
-  );
+  return runArg(tokens.slice(1), allTokens, args.slice(1), subcommand, cwd, shell, persistentOptions, accepted, fromOption, false, signal);
 };
 
 const runSubcommand = async (
@@ -567,14 +573,16 @@ const runSubcommand = async (
     }
     const last = lastOfBundle(activeToken, allOptions);
     if (last?.args != null) return runOption(tokens, allTokens, last, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
+    const past = pastOption(tokens, subcommand, persistentOptions);
+    if (past == null) return;
     return runSubcommand(
-      tokens.slice(1),
+      past.rest,
       allTokens,
-      subcommand,
+      past.subcommand,
       cwd,
       shell,
-      persistentOptions,
-      acceptedTokens.concat(activeToken),
+      past.persistentOptions,
+      acceptedTokens.concat(past.option),
       argsDepleted,
       argsUsed,
       signal,

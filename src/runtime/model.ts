@@ -13,6 +13,8 @@ export type Suggestion = {
   type?: Fig.SuggestionType;
   hidden?: boolean;
   args?: string;
+  // the value of an option that takes it only after a =: ls --color always is a file called always, so the space goes
+  joins?: boolean;
   execute?: boolean;
   // why this entry deserves care (deletes, force-pushes, looks like production); the list marks it red
   risk?: string;
@@ -27,7 +29,8 @@ export type SuggestionBlob = {
   argumentDescription?: string;
   activeToken?: CommandToken;
   isPathContext?: boolean;
-  // the word is a command already (sh, alias) while the entries only start with it: nothing is preselected
+  // Enter runs the line, nothing is preselected: the word is a command already (sh, alias) while the entries only start
+  // with it, or it comes after an option the spec does not have and may be its value (find . -type d)
   runsAsTyped?: boolean;
   rootCommand?: string;
   // "fix": fixes for the command that failed, shown on an empty line; "explain": what each word of the line does

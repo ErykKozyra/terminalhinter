@@ -5,6 +5,7 @@
 // reset, and your own aliases from .gitconfig as subcommands that complete like the command they stand for.
 
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 
 import { memo, relativeAge, run, tildify } from "./util.js";
@@ -31,7 +32,10 @@ export const stashGenerator: Fig.Generator = {
 export const worktreeGenerator: Fig.Generator = {
   custom: async (_tokens, _execute, context) =>
     worktreeCache(context.currentWorkingDirectory, async () => {
-      const out = await run("git", ["worktree", "list", "--porcelain"], context.currentWorkingDirectory);
+      const cwd = context.currentWorkingDirectory;
+      const out = await run("git", ["worktree", "list", "--porcelain"], cwd);
+      // git writes where a folder really is, and you may have come through a link (/tmp on macOS is one)
+      const here = process.platform === "win32" ? cwd : await fs.promises.realpath(cwd).catch(() => cwd);
       const trees: Fig.Suggestion[] = [];
       for (const block of out.split("\n\n")) {
         const dir = block.match(/^worktree (.+)$/m)?.[1];
@@ -39,7 +43,7 @@ export const worktreeGenerator: Fig.Generator = {
         const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? (/^detached$/m.test(block) ? "detached" : "bare");
         const locked = /^locked/m.test(block) ? " · locked" : "";
         // the path as short as it can be written: relative when it is close by, with ~ otherwise
-        const relative = path.relative(context.currentWorkingDirectory, dir);
+        const relative = path.relative(here, dir);
         const shown = relative && !relative.startsWith("../../") && relative.length < tildify(dir).length ? relative : tildify(dir);
         trees.push({ name: shown, description: `${branch}${locked}`, priority: 80 });
       }
