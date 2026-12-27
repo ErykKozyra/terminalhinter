@@ -6,6 +6,7 @@ module.exports = {
   // [...]
   extensionsToTreatAsEsm: [".ts"],
   globalSetup: "<rootDir>/scripts/jest-global-setup.cjs",
+  globalTeardown: "<rootDir>/scripts/jest-global-teardown.cjs",
   moduleNameMapper: {
     "^(\\.{1,2}/.*)\\.js$": "$1",
   },

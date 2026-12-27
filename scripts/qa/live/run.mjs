@@ -7,6 +7,9 @@
 //
 //   node scripts/qa/live/run.mjs [--bin "node build/index.js"] [--shells zsh,bash] [--sizes 80x24,40x10]
 //        [--only name-part] [--jobs 2] [--out results.json] [--keep]
+//
+// A full run (no --only) with the 80x24 size also compares each shell with the same shell without thint (compare.mjs);
+// --no-compare leaves that out.
 
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -14,6 +17,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import { compareSessions } from "./compare.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -474,6 +479,11 @@ const runOne = async (scenario, shell, [cols, rows]) => {
         term.resize(c, r);
         await stable(300);
       }
+      // the terminal empties its window and keeps only the line with the cursor, as Cmd+K does
+      if (step.clear) {
+        term.clear();
+        await stable(200);
+      }
       if (step.wait != null) await sleep(step.wait * slow);
       if (step.wait_for != null) {
         const want = fill(step.wait_for);
@@ -529,9 +539,13 @@ const runOne = async (scenario, shell, [cols, rows]) => {
       if (escClears) await clearCmdLine();
       else p.write("\x15");
       await stable(200);
+      // GNU screen joins Esc with a key that follows within 300 ms (maptimeout) into Alt+key, and Alt+Enter is a new line
+      // in fish (a screenrc to shorten it made the old screen of macOS start a plain shell instead); a newer tmux waits
+      // half a second whatever its escape-time says, as long as the terminal around it has not answered all it asked
+      const afterEsc = { screen: 450, tmux: 650 }[scenario.wrapper] ?? 200;
       if (listVisible()) {
         p.write("\x1b");
-        await stable(scenario.wrapper === "screen" ? 450 : 200);
+        await stable(afterEsc);
       }
       const probe =
         shell === "fish"
@@ -548,9 +562,7 @@ const runOne = async (scenario, shell, [cols, rows]) => {
       await stable(200);
       if (listVisible()) {
         p.write("\x1b");
-        // GNU screen joins Esc with a key that follows within 300 ms (maptimeout) into Alt+key, and Alt+Enter is a new
-        // line in fish (a screenrc to shorten it made the old screen of macOS start a plain shell instead)
-        await stable(scenario.wrapper === "screen" ? 450 : 150);
+        await stable(afterEsc);
       }
       p.write("\r");
       if (!(await waitFor(() => screenText().includes("alive-42"), 8000))) fail("end", `the shell does not answer; screen:\n${screenText()}`);
@@ -814,6 +826,20 @@ const main = async () => {
     }
   };
   await Promise.all(Array.from({ length: jobs }, worker));
+  if (!only && !isWin && !flag("no-compare") && sizes.some(([cols, rows]) => cols === 80 && rows === 24)) {
+    process.stderr.write("\nthe same sessions without thint and with it\n");
+    await compareSessions({
+      bin: [binCmd, ...binArgs],
+      shells: available,
+      jobs,
+      skip: (scenario, shell) => doneKeys.has(keyOf(scenario, shell, "80x24")),
+      onResult: ({ plain, thint, ...r }) => {
+        results.push(r);
+        save();
+        process.stderr.write(r.ok ? "." : `F\n✗ ${r.scenario} [${r.shell}]\n  ${r.failures.join("\n  ").slice(0, 3000)}\n`);
+      },
+    });
+  }
   const failed = results.filter((r) => !r.ok && !r.known);
   const known = results.filter((r) => !r.ok && r.known);
   const flaky = results.filter((r) => r.flaky);

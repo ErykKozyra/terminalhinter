@@ -101,6 +101,7 @@
 
 - name: a bookmarked folder is offered by cd from anywhere
   shells: [zsh, bash, fish]
+  config: { enterAcceptsSuggestion: false } # Enter would first walk into the folder when the list is quick enough
   steps:
     - type: "thint bookmark add {proj}/docs<ENTER>"
       wait: 1000

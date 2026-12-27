@@ -28,6 +28,9 @@ Press each key it asks for. It saves `~/thint-keys-<app>.json`. Send the files b
 | 11 | Paste two lines | They are pasted as they are, nothing runs on its own |
 | 12 | Run `vim` or `less README.md`, quit | The screen comes back clean, the list works again |
 | 13 | Switch the system to dark and light mode | The list is readable in both |
+| 14 | On a Mac: run `ls` a few times, press Cmd+K, type `git ch` | The list is right under the line, and nothing from before Cmd+K comes back |
+| 15 | On a Mac: run `echo 15`, close the window with the red button, open a new one, press ↑ | `echo 15` is there |
+| 16 | From a tab with the list: `code .` (or `cursor .`), then a terminal in that window; `tmux` in the tab | Both have a list, one each |
 
 Apps on the Mac: iTerm2, Terminal.app, Ghostty, WezTerm, Kitty, Alacritty, VS Code, Cursor; then iTerm2 with tmux.
 

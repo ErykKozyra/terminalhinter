@@ -28,11 +28,23 @@
       list_has: ["stash@{0}", "half done cart"]
 
 - name: git stash pop takes the stash from the list
+  skip_shells: [pwsh, powershell]
   steps:
     - type: "git stash pop "
     - key: DOWN
     - key: TAB
       expect_line_starts: "git stash pop stash@{0}"
+
+# without the quotes PowerShell reads @{0} as something of its own and git gets another name
+- name: git stash pop takes the stash from the list, in quotes in PowerShell
+  shells: [pwsh, powershell]
+  steps:
+    - type: "git stash pop "
+    - key: DOWN
+    - key: TAB
+      expect_line_starts: "git stash pop 'stash@{0}'"
+    - key: ENTER
+      expect: "Dropped"
 
 - name: git reset --hard is marked as risky and says why
   steps:

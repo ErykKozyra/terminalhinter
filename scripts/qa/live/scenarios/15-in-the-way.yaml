@@ -1,0 +1,193 @@
+# What thint puts on the line, or keeps from the shell, has to come out right in every shell.
+
+- name: the list stays after flags written together
+  steps:
+    - type: "ls -la "
+      list_has: ["docs{sep}", "src{sep}"]
+    - type: "sr"
+      list_has: "src{sep}"
+
+- name: options are offered after the arguments, with the red warning
+  steps:
+    - type: "git push origin main --forc"
+      expect: "overwrites the remote branch"
+
+- name: a folder with round brackets goes in as one word and opens
+  skip_shells: [cmd]
+  files:
+    app/(auth)/page.tsx: "export {};\n"
+  steps:
+    - type: "cd app/"
+      list_has: "(auth){sep}"
+    - key: DOWN
+    - key: TAB
+      expect_regex: "cd (app/\\\\\\(auth\\\\\\)/|'app[/\\\\]\\(auth\\)[/\\\\]')"
+    - key: ENTER
+      wait: 400
+    - type: "ls<ENTER>"
+      expect: "page.tsx"
+
+- name: a file with an apostrophe and a space goes in as one word and opens
+  skip_shells: [cmd]
+  files:
+    it's mine.txt: "kept apart\n"
+  steps:
+    - type: "cat it"
+      list_has: "it's mine.txt"
+    - key: TAB
+      expect_regex: "cat (it\\\\'s\\\\ mine\\.txt|'it''s mine\\.txt')"
+    - key: ENTER
+      expect: "kept apart"
+
+- name: a folder with a space under home opens
+  skip_shells: [cmd]
+  files:
+    ../../My Files/found-it.txt: "x\n"
+  steps:
+    - type: "cd ~/My"
+      list_has: "My Files{sep}"
+    - key: TAB
+      wait: 300
+    - key: ENTER
+      wait: 400
+    - type: "ls<ENTER>"
+      expect: "found-it.txt"
+
+- name: a folder with a Japanese name opens and the line keeps its letters
+  skip_shells: [cmd]
+  files:
+    日本語/found-it.txt: "x\n"
+  steps:
+    - type: "cd 日"
+      list_has: "日本語{sep}"
+    - key: TAB
+      expect_regex: "cd 日本語[/\\\\]"
+    - key: ENTER
+      wait: 400
+    - type: "ls<ENTER>"
+      expect: "found-it.txt"
+
+- name: a quote left open is closed with the file
+  shells: [zsh, bash, fish]
+  steps:
+    - type: "cat \"REA"
+      list_has: "README.md"
+    - key: TAB
+      expect_line: "cat README.md"
+
+- name: a paste into the field of a snippet lands in the field
+  files:
+    ../../.config/terminalhinter/snippets.yaml: "- name: greet\n  command: echo hello {{name}}\n"
+  steps:
+    - type: "gree"
+    - key: TAB
+      wait: 300
+    - paste: "2.4.1"
+      expect: "2.4.1"
+      expect_ran_count: 0
+    - key: ENTER
+      wait: 400
+      expect_line: "echo hello 2.4.1"
+
+- name: a line with a space in front is not remembered
+  skip_shells: [cmd]
+  steps:
+    - type: " git log --oneline -n 4<ENTER>"
+      wait: 500
+    - type: "git log --oneline -n 5<ENTER>"
+      wait: 500
+    - type: "git"
+      wait: 400
+      list_has: "git log --oneline -n 5"
+      list_not: "git log --oneline -n 4"
+
+- name: a command typed in full runs although longer names start with it
+  shells: [zsh, bash, fish]
+  steps:
+    - type: "alias"
+      expect_list: true
+    - key: ENTER
+      expect_ran: "alias"
+
+# the terminal clears its window by itself (Cmd+K on a Mac), nobody in it is told; PowerShell on its own goes on
+# drawing the line where it was before, so there is no right place for the list there
+- name: after the window is cleared by the terminal the list is under the line
+  shells: [unix:zsh, unix:bash, unix:fish]
+  steps:
+    - type: "echo old-output<ENTER>"
+      expect: "old-output"
+    - clear: true
+      expect_not: "old-output"
+    - type: "git sta"
+      expect_line: "git sta"
+      list_has: "status"
+      expect_not: "old-output"
+    - key: ESC
+      wait: 200
+      expect_not: "old-output"
+      expect_list: false
+    - type: "t"
+      expect_line: "git stat"
+      list_has: "status"
+
+# at the bottom of the window the list goes above the line, and the line has more than one row
+- name: a line longer than the window is not covered by the list above it
+  sizes: [80x24, 40x10]
+  skip_shells: [cmd]
+  files:
+    lines.txt: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n"
+  steps:
+    - type: "cat lines.txt<ENTER>"
+      wait: 400
+    - type: "cat first-part-of-a-long-line second-part-of-a-long-line third-part-of-a-long-line pack"
+      wait: 400
+      expect: "cat first-part-of-a-long-line"
+      list_has: "package.json"
+    - key: TAB
+      wait: 300
+      expect: "cat first-part-of-a-long-line"
+      expect_line: "cat first-part-of-a-long-line second-part-of-a-long-line third-part-of-a-long-line package.json"
+
+# like fzf after Ctrl+R: a program the shell starts from its line editor draws under the line and takes the keys
+- name: a program that a key of the shell opens under the line gets the arrows, and the list closes
+  shells: [unix:zsh, unix:bash, unix:fish]
+  config: { enterAcceptsSuggestion: false } # the long line that sets the key up runs whatever the list has for it
+  files:
+    lines.txt: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n"
+    qa-pick: |
+      #!/bin/sh
+      # room for four rows under the line, two entries, a counter and a prompt with what was typed; one key ends it
+      exec < /dev/tty > /dev/tty 2> /dev/null
+      saved=$(stty -g)
+      stty raw -echo
+      printf '\r\n\n\n\n\033[3A  git stash list\r\n  git status --short\r\n  2/2 (0)\r\n> git sta'
+      sleep 0.2
+      printf '\r\033[K> git sta'
+      dd bs=8 count=1 2>/dev/null | od -c | head -1 > "$HOME/picked"
+      stty "$saved"
+      printf '\r\033[3A\033[J\033[A'
+  steps:
+    - type: "pick() { ./qa-pick; zle reset-prompt; }; zle -N pick; bindkey '^T' pick"
+      only_shells: [zsh]
+    - type: "bind -x '\"\\C-t\": ./qa-pick'"
+      only_shells: [bash]
+    - type: "function pick; ./qa-pick; commandline -f repaint; end; bind ctrl-t pick; or bind \\ct pick"
+      only_shells: [fish]
+    - key: ENTER
+      wait: 300
+    - type: "cat lines.txt<ENTER>"
+      wait: 400
+    - type: "git sta"
+      list_has: "status"
+    - raw: "\x14"
+      wait: 700
+      expect: "2/2 (0)"
+      expect_list: false
+    - key: DOWN
+      wait: 700
+      expect_not: "2/2 (0)"
+      expect_line: "git sta"
+    - key: C-U
+    - type: "cat ~/picked<ENTER>"
+      wait: 400
+      expect_regex: "033 +\\[ +B"

@@ -44,6 +44,23 @@ pnpm, yarn and bun:
 It also checks a two-Node nvm layout (thint installed under one version, a tab opened with the other on the PATH)
 and `bin.js` under every Node version given in `QA_NODES`.
 
+## The same session without thint (`live/compare.mjs`)
+
+```bash
+npm run build
+node scripts/qa/live/compare.mjs --shells zsh,bash,fish,pwsh
+node scripts/qa/live/compare.mjs --shells zsh --only history --show
+```
+
+The scenarios in `live/scenarios` check the list. This checks that nothing else changes: the same keys go into a plain
+shell and into the same shell with the startup lines, and what stays behind has to be the same. The history file (with
+no settings at all, a long one, and those of oh-my-zsh, also the way Terminal.app starts a shell), the exit code of the
+tab, what the prompt shows after an error, prompts of two lines, hooks from the config, colors after a resize, files
+and processes left after the window is closed. It also checks where thint starts and where it stays out: tmux and an
+app opened from a tab, `script`, a shell started by hand, a tab after terminalhinter was removed.
+
+`live/run.mjs` runs it too, on Linux and macOS, with the 80x24 size. A difference has to show twice to count.
+
 ## Only in CI or on a Mac
 
 - Speed on a free 4-core runner, on macOS (zsh 5.9, bash 3.2) and with fish.
