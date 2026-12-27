@@ -124,6 +124,14 @@ export class SuggestionRenderer {
     this.#render("", false, snapshot);
   }
 
+  // from here on nothing is drawn any more
+  stop(): void {
+    if (this.#resizeRepaint != null) clearTimeout(this.#resizeRepaint);
+    this.#resizeRepaint = undefined;
+    this.#visible = false;
+    this.#resetCache();
+  }
+
   #layout(cursor: CursorState): RenderSnapshot["layout"] {
     const maxLines = getMaxLines();
     const { remainingLines, cursorY, rowsAbove } = cursor;

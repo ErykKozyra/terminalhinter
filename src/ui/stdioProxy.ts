@@ -9,7 +9,7 @@ import * as ansi from "../utils/ansi.js";
 import type { KeyPressEvent } from "./suggestionManager.js";
 
 // eslint-disable-next-line no-control-regex
-const cursorPositionReport = new RegExp("\\u001B\\[\\??\\d+;\\d+R", "g");
+export const cursorPositionReport = new RegExp("\\u001B\\[\\??\\d+;\\d+R", "g");
 // the start of a report, or of any CSI key sequence, cut off at the end of a chunk
 // eslint-disable-next-line no-control-regex
 // the start of an answer cut in two pieces waits for the rest: a cursor report or another CSI answer, or an OSC or

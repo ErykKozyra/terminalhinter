@@ -88,6 +88,20 @@ test("still treats dull text after the cursor as an autosuggestion", async () =>
   expect(manager.getState().commandText).toBe("cd w");
 });
 
+test.each([
+  ["with two spaces at the end of the prompt", "~/shop >  ", "git st"],
+  ["with one", "~/shop > ", "git st"],
+])("the command starts at the cursor when the prompt has a part on the right, %s", async (_name, prompt, typed) => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true, rows: 10, cols: 60 });
+  const manager = new CommandManager(terminal, Shell.Zsh);
+  manager.handlePromptStart();
+  await write(terminal, `${prompt}\u001b[s\u001b[1;50H12:00:00 ok\u001b[u`);
+  manager.handlePromptEnd();
+  await write(terminal, typed);
+  manager.termSync();
+  expect(manager.getState().commandText).toBe(typed);
+});
+
 describe("a line longer than the window", () => {
   const start = async (typed: string) => {
     const terminal = new xterm.Terminal({ allowProposedApi: true, rows: 10, cols: 20 });
@@ -111,6 +125,23 @@ describe("a line longer than the window", () => {
     expect(manager.getRowsAboveCursor()).toBe(rowsAbove);
     expect(manager.getState()).toEqual(expect.objectContaining({ hasOutput: false, cursorTerminated: true }));
     expect(manager.getState().commandText?.replaceAll(" ", "")).toBe(typed.replace("\r\n", "").replaceAll(" ", ""));
+  });
+
+  test.each([
+    ["after an operator", "echo one &&\r\ngit che", 1, "git che"],
+    ["after a backslash", "git push \\\r\n  --for", 1, "--for"],
+    ["in a loop, moved to the right by fish", "for f in a b; do\r\n        git ad", 1, "git ad"],
+    ["after a pipe, the third row", "ls |\r\nsort |\r\nhea", 2, "hea"],
+  ])("with line breaks in it, %s", async (_name, typed, rowsAbove, end) => {
+    const { manager } = await start(typed);
+    expect(manager.getRowsAboveCursor()).toBe(rowsAbove);
+    expect(manager.getState().hasOutput).toBe(false);
+    expect(manager.getState().commandText?.endsWith(end)).toBe(true);
+  });
+
+  test("a wide character that does not fit at the edge leaves no space in the name", async () => {
+    const { manager } = await start("cat abcdefghijklm\u65e5\u672c");
+    expect(manager.getState().commandText).toBe("cat abcdefghijklm\u65e5\u672c");
   });
 
   test("another program under the line is not a part of it, and the line is read again when it is gone", async () => {

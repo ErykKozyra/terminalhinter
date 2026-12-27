@@ -28,7 +28,7 @@ const unixConfigs: ShellConfig[] = [
   { label: "bash", shell: "bash" },
   { label: "fish", shell: "fish" },
   { label: "zsh", shell: "zsh" },
-  ...(hasOhMyZsh ? [{ label: "zsh-ohmyzsh", shell: "zsh", env: { USER_ZDOTDIR: ohmyzshFixtureDir } }] : []),
+  ...(hasOhMyZsh ? [{ label: "zsh-ohmyzsh", shell: "zsh", env: { ISTERM_ZDOTDIR: ohmyzshFixtureDir } }] : []),
 ];
 export const configs = os.platform() == "win32" ? windowsConfigs : unixConfigs;
 export const returnChar = (shell: string) => (shell == "xonsh" ? "\n" : "\r");

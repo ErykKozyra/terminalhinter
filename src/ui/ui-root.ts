@@ -14,7 +14,7 @@ import { endTiming, incrementMetric, startTiming } from "../utils/performance.js
 import type { KeyPressEvent } from "./suggestionManager.js";
 import { BatchScheduler } from "./batchScheduler.js";
 import { SuggestionRenderer } from "./suggestionRenderer.js";
-import { StdioProxy } from "./stdioProxy.js";
+import { cursorPositionReport, StdioProxy } from "./stdioProxy.js";
 import { InputRouter } from "./inputRouter.js";
 
 const writeOutput = (data: string) => {
@@ -28,6 +28,8 @@ const writeOutput = (data: string) => {
 const hangUpTime = 2000;
 // a pause between two keys long enough to press Cmd+K in
 const pauseForShortcut = 250;
+// how long the end of the session waits for the answer to thint's own question, so that the next shell does not get it
+const lastAnswerTime = 250;
 
 export const render = async (program: Command, shell: Shell, underTest: boolean, login: boolean, notice = "") => {
   const [isterm, { SuggestionManager }] = await Promise.all([import("../isterm/index.js"), import("./suggestionManager.js")]);
@@ -45,6 +47,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   let commandStateVersion = term.getCommandStateVersion();
   let backspaceEchoPending = false;
   let lastKeyAt = 0;
+  // after an error nobody expected the shell goes on without the list
+  let plain = false;
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
@@ -57,21 +61,24 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
       if (forShell) term.write(data);
     },
   });
-  const handleInput = (data: Buffer | string) => stdio.handleInput(data);
+  let takeInput = (data: Buffer | string) => stdio.handleInput(data);
+  const handleInput = (data: Buffer | string) => takeInput(data);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
 
-  // The list may fail, the tab may not: after an error nobody expected the shell goes on without the list, its output
-  // and the keys passed on as they are.
-  let plain = false;
+  // The list may fail, the tab may not: the output of the shell and the keys are passed on as they are.
   const goPlain = (error: unknown) => {
     if (plain) return;
     plain = true;
     recordFailure(error);
-    process.stdin.removeListener("data", handleInput);
     const decoder = new StringDecoder("utf8");
-    process.stdin.on("data", (data: Buffer | string) => term.write(typeof data === "string" ? data : decoder.write(data)));
+    takeInput = (data) => {
+      const keys = typeof data === "string" ? data : decoder.write(data);
+      // the answer to thint's own question from before the error is nothing somebody typed
+      term.write(term.waitsForAnswer() ? keys.replace(cursorPositionReport, (report) => (term.consumeCursorPositionQuery(report) ? report : "")) : keys);
+    };
     if (renderer.hasVisibleSuggestions) writeOutput(ansi.eraseDown);
+    renderer.stop();
     writeOutput(stdio.takePendingOutput());
     term.bypass(writeOutput);
   };
@@ -80,7 +87,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   const suggestionScheduler = new BatchScheduler(
     async () => {
-      if (await suggestions.exec()) {
+      if (!plain && (await suggestions.exec()) && !plain) {
         renderer.renderSuggestionUpdate(backspaceEchoPending);
       }
     },
@@ -88,11 +95,13 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   );
 
   term.onBufferChange(async (bufferType) => {
+    if (plain) return;
     await renderer.handleBufferChange(bufferType);
     backspaceEchoPending = false;
   });
 
   term.onData((data) => {
+    if (plain) return;
     const dataTiming = startTiming();
     let shown = false;
     try {
@@ -134,11 +143,13 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   stdio.onKeypress((...keyPress: KeyPressEvent) => {
     const [, key] = keyPress;
     const now = Date.now();
-    // consoles of Windows answer for themselves, and after Ctrl+D nobody may be left here to take the answer
+    // Consoles of Windows answer for themselves. After Enter or Ctrl+D nobody may be left here to take the answer: the
+    // shell this one was started from had it on its line after `exit`. The key after Enter asks then.
     const { promptText, hasOutput } = term.getCommandState();
-    if (now - lastKeyAt > pauseForShortcut && process.platform !== "win32" && process.stdout.isTTY && !key.ctrl && promptText != null && !hasOutput)
+    const isEnter = key.name === "return" || key.name === "enter";
+    if (now - lastKeyAt > pauseForShortcut && process.platform !== "win32" && process.stdout.isTTY && !key.ctrl && !isEnter && promptText != null && !hasOutput)
       writeOutput(term.askCursorPosition());
-    lastKeyAt = now;
+    if (!isEnter) lastKeyAt = now;
     try {
       router.handle(...keyPress);
     } catch (error) {
@@ -149,10 +160,15 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   term.onExit(({ exitCode, signal }) => {
     process.stdin.removeListener("data", handleInput);
-    writeOutput(stdio.dispose());
-    if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
-    process.stdout.write(resetToInitialState);
-    process.exit(signal ? 128 + signal : exitCode);
+    const leave = () => {
+      writeOutput(stdio.dispose());
+      if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
+      process.stdout.write(resetToInitialState);
+      process.exit(signal ? 128 + signal : exitCode);
+    };
+    if (!term.waitsForAnswer()) return leave();
+    process.stdin.once("data", leave);
+    setTimeout(leave, lastAnswerTime);
   });
 
   // The window was closed: the shell hears about it at once and gets a moment to save its history. Without this the
@@ -170,14 +186,18 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   };
   process.on("SIGHUP", () => hangUp("SIGHUP"));
   process.on("SIGTERM", () => hangUp("SIGTERM"));
-  // a terminal that went away takes no more output
+  // a terminal that went away takes no more output; for a command (thint theme --list | head) this was an error to throw
+  process.stdout.removeAllListeners("error");
   process.stdout.on("error", () => hangUp("SIGHUP"));
   process.stdin.on("error", () => hangUp("SIGHUP"));
   if (process.stdin.isTTY) process.stdin.on("end", () => hangUp("SIGHUP"));
 
-  process.stdout.on("resize", () => {
+  const fitWindow = () => {
     const { columns, rows } = process.stdout;
-    if (columns > 0 && rows > 0) renderer.resize(columns, rows);
-  });
+    if (columns > 0 && rows > 0) (plain ? term : renderer).resize(columns, rows);
+  };
+  process.stdout.on("resize", fitWindow);
+  // a window can get its real size while the shell is starting
+  if (process.stdout.columns !== term.cols || process.stdout.rows !== term.rows) fitWindow();
   suggestions.initialize();
 };

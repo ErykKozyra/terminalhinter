@@ -11,6 +11,8 @@ const rightPromptLookbackWidth = 5;
 const commandWhitespaceTerminationWidth = 4;
 // a row of the command line with this much space in it does not go on in the row below
 const rowEnd = /\s{8}/;
+// unless what is on it cannot end there: a line break after && in a command from the history, or in one typed in fish
+const goesOnBelow = /(?:&&|[|\\;{(]|\b(?:do|then|else|begin))$/;
 
 type TerminalCommand = {
   promptStartMarker?: IMarker;
@@ -97,7 +99,10 @@ export class CommandManager {
       const whitespaceIdx = promptLineText.indexOf(whitespace);
       if (whitespaceIdx != -1) {
         this.#activeCommand.promptText = promptLineText.substring(0, whitespaceIdx + 1);
-        this.#activeCommand.promptEndX = whitespaceIdx + 1;
+        // With the prompt on the right behind the cursor, the cursor is where the command starts. The run of spaces
+        // starts sooner when the prompt itself ends in two of them, and then every command began with a space.
+        const endX = this.#activeCommand.promptEndX;
+        if (endX == null || promptLine.translateToString(true, endX).trim() === "") this.#activeCommand.promptEndX = whitespaceIdx + 1;
       }
     }
     this._syncStateSnapshot();
@@ -293,6 +298,9 @@ export class CommandManager {
 
         const cell = line.getCell(x);
         if (cell == null || cell.getWidth() === 0) continue; // the second half of a wide character
+        // the last column stays empty when the next character is a wide one, that is no space somebody typed
+        const below = commandLines[y + 1];
+        if (x === this.#terminal.cols - 1 && cell.getChars() === "" && below?.isWrapped && below.getCell(0)?.getWidth() === 2) continue;
         const chars = cell.getChars() == "" ? " " : cell.getChars();
 
         const beforeCursor = y < cursorLine || (y == cursorLine && x < this.#terminal.buffer.active.cursorX);
@@ -336,7 +344,9 @@ export class CommandManager {
     const start = this.#activeCommand.promptEndMarker!.line;
     for (let y = start + 1; y <= active.baseY + active.cursorY; y++) {
       if (active.getLine(y)?.isWrapped) continue;
-      if (rowEnd.test(active.getLine(y - 1)?.translateToString(false, y - 1 === start ? this.#activeCommand.promptEndX ?? 0 : 0) ?? "")) return false;
+      const above = (active.getLine(y - 1)?.translateToString(false, y - 1 === start ? this.#activeCommand.promptEndX ?? 0 : 0) ?? "").trimStart();
+      const gap = above.search(rowEnd);
+      if (above === "" || (gap >= 0 && !goesOnBelow.test(above.slice(0, gap)))) return false;
     }
     return true;
   }
