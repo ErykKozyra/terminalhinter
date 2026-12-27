@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import fs from "node:fs";
+import path from "node:path";
 
 import { commandEnv, createShellEnvFile, parseShellEnv, readShellEnvFile, resetShellEnv, setShellEnv, shellEnvSeparator } from "../../utils/shellEnv.js";
 import { buildExecuteShellCommand } from "../../runtime/utils.js";
@@ -51,6 +52,13 @@ unixTest("the commands behind the lists run with the shell's environment", async
   expect(out.stdout.trim()).toBe("yes");
 });
 
+unixTest("a shell started behind the lists does not take itself for a tab", async () => {
+  setShellEnv({ PATH: process.env.PATH, ISTERM: "1", ISTERM_TTY: "/dev/ttys001", TERM_SESSION_ID: "window-1" });
+  const run = buildExecuteShellCommand(5000);
+  const out = await run({ command: "sh", args: ["-c", "echo $ISTERM,$ISTERM_TTY,$TERM_SESSION_ID"] });
+  expect(out.stdout.trim()).toBe("1,,");
+});
+
 describe("the env file", () => {
   test("is private, and a report written to it becomes the environment", () => {
     const file = createShellEnvFile()!;
@@ -58,6 +66,11 @@ describe("the env file", () => {
     fs.writeFileSync(file, report(["PATH=/from/file", "KUBECONFIG=/k"]));
     readShellEnvFile(file);
     expect(commandEnv().KUBECONFIG).toBe("/k");
+    // keys and tokens do not stay on the disk, and an empty file is no report
+    expect(fs.readFileSync(file, "utf8")).toBe("");
+    readShellEnvFile(file);
+    expect(commandEnv().KUBECONFIG).toBe("/k");
+    fs.rmSync(path.dirname(file), { recursive: true });
   });
   test("a missing file leaves the environment alone", () => {
     readShellEnvFile("/nonexistent/thint-env");

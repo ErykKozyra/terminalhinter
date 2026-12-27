@@ -28,9 +28,9 @@ const shells = [
 ].filter((s) => unix && has(s.program));
 
 const startTab = (program: string, home: string) =>
-  new Promise<{ output: string; exited: boolean }>((resolve) => {
+  new Promise<{ output: string; exited: boolean; code?: number }>((resolve) => {
     const env = { ...process.env, HOME: home, ZDOTDIR: home, PS1: "$ ", PROMPT: "$ " } as Record<string, string>;
-    delete env.ISTERM;
+    for (const name of Object.keys(env)) if (name.startsWith("ISTERM")) delete env[name];
     delete env.VSCODE_RESOLVING_ENVIRONMENT;
     const term = pty.spawn(program, program === "bash" ? ["--noprofile", "--rcfile", path.join(home, ".bashrc"), "-i"] : ["-i"], {
       cols: 80,
@@ -40,12 +40,16 @@ const startTab = (program: string, home: string) =>
     });
     let output = "";
     let exited = false;
+    let code: number | undefined;
     term.onData((data) => (output += data));
-    term.onExit(() => (exited = true));
+    term.onExit(({ exitCode }) => {
+      exited = true;
+      code = exitCode;
+    });
     setTimeout(() => term.write("echo still-$((40+2))\r"), 1500);
     setTimeout(() => {
       if (!exited) term.kill();
-      resolve({ output, exited });
+      resolve({ output, exited, code });
     }, 3000);
   });
 
@@ -71,14 +75,16 @@ describeShells("$program startup lines", ({ shell, program, rc }) => {
     expect(exited).toBe(false);
   }, 10_000);
 
+  // the code matters: Terminal.app keeps a window that ended with an error open, VS Code shows a warning
   test.each([0, 1, 130])(
-    "a session that ended with %i closes the tab as before",
-    async (code) => {
-      setup(code);
-      const { output, exited } = await startTab(program, home);
+    "a session that ended with %i closes the tab with that code",
+    async (ended) => {
+      setup(ended);
+      const { output, exited, code } = await startTab(program, home);
       expect(output).toContain("launched");
       expect(output).not.toContain("still-42");
       expect(exited).toBe(true);
+      expect(code).toBe(ended);
     },
     10_000,
   );

@@ -1,3 +1,7 @@
+# the terminal this session runs in: a shell that inherits ISTERM but has another terminal (tmux, screen or VS Code
+# opened from here) starts a terminalhinter of its own
+set --query ISTERM_TTY; or set --global --export ISTERM_TTY (tty)
+
 function __is_copy_function; functions $argv[1] | sed "s/^function $argv[1]/function $argv[2]/" | source; end
 function __is_prompt_start; printf '\e]6973;PS\a'; end
 function __is_prompt_end; printf '\e]6973;PE\a'; end
@@ -43,12 +47,14 @@ end
 # the exit code of the command that just ran, so a failed one can be offered a fix at the next prompt
 function __is_report_status; printf '\e]6973;EX;%s\a' $argv[1]; end
 
-function fish_prompt;
-    set --local __is_status $status
-    __is_report_status $__is_status
-    set --local __user_prompt_lines (is_user_prompt)
-    set --local __user_prompt (string join '\n' $__user_prompt_lines)
-	set --local __prompt (string join '' (__is_prompt_start) $__user_prompt (__is_prompt_end))
-    # Pass the prompt as data so a literal % is not a printf conversion.
-    printf '%s' $__prompt
+function fish_prompt
+	set --local __is_status $status
+	# first of all: the prompt can show $status and $pipestatus of the command that just ran
+	set --local __user_prompt (is_user_prompt)
+	__is_report_status $__is_status
+	__is_prompt_start
+	# line by line as it came, the last one without a line end; as data, so a literal % is not a printf conversion
+	set --query __user_prompt[2]; and printf '%s\n' $__user_prompt[1..-2]
+	printf '%s' $__user_prompt[-1]
+	__is_prompt_end
 end

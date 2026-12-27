@@ -10,22 +10,10 @@ import os from "node:os";
 import fsAsync from "node:fs/promises";
 import sea from "node:sea";
 import util from "node:util";
-import { shellResourcesPath, initResourcesPath, usesLegacyResources, xdgConfigPath } from "./constants.js";
+import { shellResourcesPath, initResourcesPath, usesLegacyResources } from "./constants.js";
 import childProcess from "node:child_process";
 import { KeyPressEvent } from "../ui/suggestionManager.js";
 import log from "./log.js";
-
-const exec = util.promisify(childProcess.exec);
-const safeExec = async (command: string, options?: childProcess.ExecOptions) => {
-  const defaultOptions: childProcess.ExecOptions = { timeout: 500, env: { ISTERM: "1" } };
-  try {
-    const { stdout, stderr } = await exec(command, { ...defaultOptions, ...options });
-    return { stdout, stderr };
-  } catch (e) {
-    log.debug({ msg: `error executing exec command: ${e}` });
-    return { stdout: undefined, stderr: undefined };
-  }
-};
 
 export enum Shell {
   Bash = "bash",
@@ -53,83 +41,40 @@ export const initSupportedShells = supportedShells.filter((shell) => shell != Sh
 export const aliasSupportedShells = [Shell.Bash, Shell.Zsh];
 
 export const userZdotdir = process.env?.ZDOTDIR ?? os.homedir() ?? `~`;
-export const zdotdir = path.join(os.tmpdir(), `is-zsh-${process.pid}`);
 
-export const checkShellConfigs = (): Shell[] => {
-  const shellsWithoutConfigs: Shell[] = [];
-  for (const shell of supportedShells) {
-    const shellConfigName = getShellConfigName(shell);
-    if (shellConfigName == null) continue;
-    if (!fs.existsSync(path.join(initResourcesPath, shell, shellConfigName))) {
-      shellsWithoutConfigs.push(shell);
-    }
+// the folder zsh takes its startup files from in this session: a new one with a name of its own, open to this user only
+let zdotdir: string | undefined;
+export const getZdotdir = (): string => {
+  if (zdotdir == null) {
+    const created = fs.mkdtempSync(path.join(os.tmpdir(), "thint-zsh-"));
+    process.once("exit", () => fs.rmSync(created, { recursive: true, force: true }));
+    zdotdir = created;
   }
-  return shellsWithoutConfigs;
+  return zdotdir;
 };
 
-export const checkLegacyConfigs = async (): Promise<Shell[]> => {
-  const shellsWithLegacyConfig: Shell[] = [];
-  const flagLegacyResourcePlugin = shouldFlagLegacyResourcePlugin(usesLegacyResources, fs.existsSync(xdgConfigPath));
-  for (const shell of supportedShells) {
-    const profilePath = await getProfilePath(shell);
-    if (profilePath != null && fs.existsSync(profilePath)) {
-      const profile = await fsAsync.readFile(profilePath, "utf8");
-      if (hasLegacyShellConfig(profile, shell, flagLegacyResourcePlugin)) shellsWithLegacyConfig.push(shell);
-    }
+const terminalName = (): string | undefined => {
+  try {
+    return childProcess.execFileSync("tty", { encoding: "utf8", stdio: ["inherit", "pipe", "ignore"] }).trim();
+  } catch {
+    return undefined; // no terminal, or Windows
   }
-  return shellsWithLegacyConfig;
+};
+const isRunning = (pid: number): boolean => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 };
 
-export const shouldFlagLegacyResourcePlugin = (usesLegacyResources: boolean, hasXdgConfig: boolean): boolean => !usesLegacyResources || hasXdgConfig;
-
-export const hasLegacyShellConfig = (profile: string, shell: Shell, flagLegacyResourcePlugin: boolean): boolean => {
-  const configName = getShellConfigName(shell);
-  return (
-    profile.includes("terminalhinter shell plugin") ||
-    profile.includes(`~/.terminalhinter/${shell}/init.`) ||
-    (flagLegacyResourcePlugin && configName != null && profile.includes(`~/.terminalhinter/init/${shell}/${configName}`))
-  );
-};
-
-export const checkShellConfigPlugin = async () => {
-  const shellsWithoutPlugin: Shell[] = [];
-  const shellsWithBadPlugin: Shell[] = [];
-  for (const shell of supportedShells) {
-    const profilePath = await getProfilePath(shell);
-    if (profilePath != null && fs.existsSync(profilePath)) {
-      const profile = await fsAsync.readFile(profilePath, "utf8");
-
-      const shellSourceCommand = getShellSourceCommand(shell).trim();
-      const profileContainsSource = profile.includes(shellSourceCommand);
-      const profileEndsWithSource = profile.trimEnd().endsWith(shellSourceCommand);
-
-      if (!profileContainsSource) {
-        shellsWithoutPlugin.push(shell);
-      } else if (!profileEndsWithSource) {
-        shellsWithBadPlugin.push(shell);
-      }
-    }
-  }
-  return { shellsWithoutPlugin, shellsWithBadPlugin };
-};
-
-const getProfilePath = async (shell: Shell): Promise<string | undefined> => {
-  switch (shell) {
-    case Shell.Bash:
-      return path.join(os.homedir(), ".bashrc");
-    case Shell.Powershell:
-      return (await safeExec(`echo $profile`, { shell, timeout: 5_000 })).stdout?.toString()?.trim();
-    case Shell.Pwsh:
-      return (await safeExec(`echo $profile`, { shell, timeout: 5_000 })).stdout?.toString()?.trim();
-    case Shell.Zsh:
-      return path.join(os.homedir(), ".zshrc");
-    case Shell.Fish:
-      return path.join(os.homedir(), ".config", "fish", "config.fish");
-    case Shell.Xonsh:
-      return path.join(os.homedir(), ".xonshrc");
-    case Shell.Nushell:
-      return (await safeExec(`echo $nu.env-path`, { shell, timeout: 5_000 })).stdout?.toString()?.trim();
-  }
+// Whether this terminal is the one a terminalhinter session runs in. ISTERM alone does not say it: tmux, screen or VS
+// Code opened from such a tab hand it down to tabs of their own.
+export const insideSession = (env: NodeJS.ProcessEnv = process.env, tty: () => string | undefined = terminalName): boolean => {
+  if (env.ISTERM !== "1") return false;
+  if (env.ISTERM_TTY == null || env.ISTERM_PID == null) return true;
+  const name = tty();
+  return name == null || (name === env.ISTERM_TTY && isRunning(Number(env.ISTERM_PID)));
 };
 
 // Terminals name their tab after the process in front (VS Code shows `${process}`), and on macOS that name is the
@@ -207,18 +152,12 @@ export const getShellConfigName = (shell: Shell) => {
   }
 };
 
-let zshDotfilesCleanupRegistered = false;
-
 export const setupZshDotfiles = async () => {
-  await fsAsync.mkdir(zdotdir, { recursive: true });
-  if (!zshDotfilesCleanupRegistered) {
-    process.once("exit", () => fs.rmSync(zdotdir, { recursive: true, force: true }));
-    zshDotfilesCleanupRegistered = true;
-  }
-  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-rc.zsh"), path.join(zdotdir, ".zshrc"), { force: true });
-  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-profile.zsh"), path.join(zdotdir, ".zprofile"), { force: true });
-  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-env.zsh"), path.join(zdotdir, ".zshenv"), { force: true });
-  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-login.zsh"), path.join(zdotdir, ".zlogin"), { force: true });
+  const dir = getZdotdir();
+  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-rc.zsh"), path.join(dir, ".zshrc"), { force: true });
+  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-profile.zsh"), path.join(dir, ".zprofile"), { force: true });
+  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-env.zsh"), path.join(dir, ".zshenv"), { force: true });
+  await fsAsync.cp(path.join(shellResourcesPath, "shellIntegration-login.zsh"), path.join(dir, ".zlogin"), { force: true });
 };
 
 type ProcessInfo = { name: string; ppid?: number; cmd?: string };
@@ -409,33 +348,47 @@ export const getShellConfig = (shell: Shell, launcher?: string, binary?: string)
     binary != null
       ? `\n  __is_binary=${quotePosixPath(binary)}\n  [[ -x "$__is_binary" && ! "$__is_launcher" -ef "$__is_binary" ]] && __is_launcher=$__is_binary`
       : "";
+  // tmux, screen or VS Code opened from a terminalhinter tab inherit ISTERM, but their tabs are terminals of their own.
+  // The number of the terminal alone does not tell them apart: it is given out again once the first tab is closed.
+  const ownTerminal = "# a tab of tmux, screen or VS Code opened from a terminalhinter tab is a terminal of its own";
   switch (shell) {
     case Shell.Zsh:
       // Starts through the launcher (a hard link to the binary, named like the shell so the tab title stays "zsh").
       // It works even when `thint` is not on the PATH yet at the top of .zshrc (npm under nvm adds it later) or is
       // gone after switching the default Node; if neither is there, the shell starts normally instead of exiting.
-      return `if [[ -z "\${ISTERM}" && $- = *i* && \${+ZSH_EXECUTION_STRING} -eq 0 && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
+      // The tab ends with the code of the shell inside. That one has saved the history and the session Terminal.app
+      // restores, and has run .zlogout; the shell that ends here has nothing of its own to save.
+      return `${ownTerminal}
+if [[ -n "\${ISTERM}" && -n "\${ISTERM_TTY}" && -t 0 && -t 1 ]]; then
+  if [[ "\${TTY}" != "\${ISTERM_TTY}" ]] || ! kill -0 "\${ISTERM_PID}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
+fi
+if [[ -z "\${ISTERM}" && $- = *i* && \${+ZSH_EXECUTION_STRING} -eq 0 && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
   __is_launcher=${launcherPath}${updated}
   [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null)
   if [[ -n "$__is_launcher" ]]; then
-    if [[ -o login ]]; then
-      "$__is_launcher" -s zsh --login ; (( $? == ${startupFailedExitCode} )) || exit
-    else
-      "$__is_launcher" -s zsh ; (( $? == ${startupFailedExitCode} )) || exit
+    if [[ -o login ]]; then "$__is_launcher" -s zsh --login; else "$__is_launcher" -s zsh; fi
+    __is_code=$?
+    if (( __is_code != ${startupFailedExitCode} )); then
+      unset HISTFILE SHELL_SESSION_FILE
+      setopt no_rcs
+      exit $__is_code
     fi
   fi
 fi`;
     case Shell.Bash:
-      return `if [[ -z "\${ISTERM}" && $- = *i* && $- != *c* && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
+      return `${ownTerminal}
+if [[ -n "\${ISTERM}" && -n "\${ISTERM_TTY}" && -t 0 && -t 1 ]]; then
+  if [[ "$(tty)" != "\${ISTERM_TTY}" ]] || ! kill -0 "\${ISTERM_PID}" 2>/dev/null; then unset ISTERM ISTERM_TTY; fi
+fi
+if [[ -z "\${ISTERM}" && $- = *i* && $- != *c* && -z "\${VSCODE_RESOLVING_ENVIRONMENT}" ]]; then
   __is_launcher=${launcherPath}${updated}
   [[ -x "$__is_launcher" ]] || __is_launcher=$(command -v thint 2>/dev/null)
   if [[ -n "$__is_launcher" ]]; then
-    shopt -q login_shell
-    login_shell=$?
-    if [ $login_shell -eq 0 ]; then
-      "$__is_launcher" -s bash --login ; [ $? -eq ${startupFailedExitCode} ] || exit
-    else
-      "$__is_launcher" -s bash ; [ $? -eq ${startupFailedExitCode} ] || exit
+    if shopt -q login_shell; then "$__is_launcher" -s bash --login; else "$__is_launcher" -s bash; fi
+    __is_code=$?
+    if [[ $__is_code -ne ${startupFailedExitCode} ]]; then
+      unset HISTFILE SHELL_SESSION_FILE
+      exit $__is_code
     fi
   fi
 fi`;
@@ -444,20 +397,40 @@ fi`;
       // a PowerShell started to run something (-Command, -File, -EncodedCommand, -NonInteractive, each also with / and
       // shortened, as PowerShell takes them) is not one to start the list in: powershell /c of another program hung in
       // a hidden thint
-      return `$__IsCommandFlag = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/](c|co|com|comm|comma|comman|command|e|ec|en|enc\\w*|f|fi|fil|file|noni\\w*)$' }).Count -gt 0
+      return `${ownTerminal}
+if ($env:ISTERM -and $PSVersionTable.Platform -eq 'Unix' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+  if (-not $env:ISTERM_TTY) { $env:ISTERM_TTY = tty }
+  elseif ($env:ISTERM_TTY -ne (tty) -or -not (Get-Process -Id $env:ISTERM_PID -ErrorAction SilentlyContinue)) { $env:ISTERM = $null; $env:ISTERM_TTY = $null }
+}
+$__IsCommandFlag = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/](c|co|com|comm|comma|comman|command|e|ec|en|enc\\w*|f|fi|fil|file|noni\\w*)$' }).Count -gt 0
 $__IsNoExitFlag = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -imatch '^[-/]noe\\w*$' }).Count -gt 0
 $__IsInteractive = -not $__IsCommandFlag -or ($__IsCommandFlag -and $__IsNoExitFlag)
-if ([string]::IsNullOrEmpty($env:ISTERM) -and [Environment]::UserInteractive -and $__IsInteractive -and [string]::IsNullOrEmpty($env:VSCODE_RESOLVING_ENVIRONMENT)) {
+if ([string]::IsNullOrEmpty($env:ISTERM) -and [Environment]::UserInteractive -and $__IsInteractive -and [string]::IsNullOrEmpty($env:VSCODE_RESOLVING_ENVIRONMENT) -and (Get-Command thint -ErrorAction SilentlyContinue)) {
   thint -s ${shell}
-  if ($LASTEXITCODE -ne ${startupFailedExitCode}) { Stop-Process -Id $pid }
+  if ($LASTEXITCODE -ne ${startupFailedExitCode}) { [Environment]::Exit($LASTEXITCODE) }
 }`;
     case Shell.Fish:
-      return `if test -z "$ISTERM" && status --is-interactive && test -z "$VSCODE_RESOLVING_ENVIRONMENT"
+      // `exit` in a file that config.fish sources ends that file only, not fish
+      return `${ownTerminal}
+if test -n "$ISTERM"; and isatty stdin; and isatty stdout
+  if not set -q ISTERM_TTY
+    set -gx ISTERM_TTY (tty)
+  else if test "$ISTERM_TTY" != (tty); or not kill -0 $ISTERM_PID 2>/dev/null
+    set -e ISTERM
+    set -e ISTERM_TTY
+  end
+end
+if test -z "$ISTERM" && status --is-interactive && test -z "$VSCODE_RESOLVING_ENVIRONMENT" && command -q thint
   if status --is-login
-    thint -s fish --login ; test $status -eq ${startupFailedExitCode}; or kill %self
+    thint -s fish --login
   else
-    thint -s fish ; test $status -eq ${startupFailedExitCode}; or kill %self
-  end 
+    thint -s fish
+  end
+  set -g __is_code $status
+  if test $__is_code -ne ${startupFailedExitCode}
+    exec sh -c "exit $__is_code"
+    kill %self
+  end
 end`;
     case Shell.Xonsh:
       return `if 'ISTERM' not in \${...} and $XONSH_INTERACTIVE and 'VSCODE_RESOLVING_ENVIRONMENT' not in \${...}:

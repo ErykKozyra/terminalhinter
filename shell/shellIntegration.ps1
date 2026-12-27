@@ -1,3 +1,7 @@
+# the terminal this session runs in: a shell that inherits ISTERM but has another terminal (tmux, screen or VS Code
+# opened from here) starts a terminalhinter of its own
+if ($PSVersionTable.Platform -eq 'Unix' -and -not $env:ISTERM_TTY) { $env:ISTERM_TTY = tty }
+
 $Global:__IsOriginalPrompt = $function:Prompt
 
 function Global:__IsTestingPrompt() {
@@ -34,11 +38,15 @@ function Global:__IS-Report-Env() {
 function Global:Prompt() {
     # the exit code of the command that just ran, so a failed one can be offered a fix at the next prompt
     $IsOk = $?
+    # Set-StrictMode in the profile would make an error of every variable below that has no value yet
+    Set-StrictMode -Off
     $IsCode = $Global:LASTEXITCODE
     $IsStatus = if ($IsOk) { 0 } elseif ($IsCode) { $IsCode } else { 1 }
     $Result = "$([char]0x1b)]6973;EX;$IsStatus`a"
     $Result += __IS-Report-Env
     $Result += "$([char]0x1b)]6973;PS`a"
+    # the prompt from the profile reads $? of the command that just ran: a hidden error sets it back
+    if (-not $IsOk) { Write-Error "failure" -ErrorAction Ignore }
     $OriginalPrompt += $Global:__IsOriginalPrompt.Invoke()
     $Result += $OriginalPrompt
     $Result += "$([char]0x1b)]6973;PE`a"

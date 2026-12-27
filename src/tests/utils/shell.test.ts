@@ -1,13 +1,43 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { getShellSourceCommand, hasLegacyShellConfig, Shell, shouldFlagLegacyResourcePlugin, zdotdir } from "../../utils/shell.js";
+import { getShellConfig, getShellSourceCommand, getZdotdir, insideSession, Shell } from "../../utils/shell.js";
 
-test("uses a process-specific ZDOTDIR", () => {
-  expect(zdotdir).toBe(path.join(os.tmpdir(), `is-zsh-${process.pid}`));
+afterAll(() => fs.rmSync(getZdotdir(), { recursive: true, force: true }));
+
+test("zsh gets a new folder of its own for its startup files, closed to others", () => {
+  const dir = getZdotdir();
+  expect(path.dirname(dir)).toBe(os.tmpdir());
+  expect(path.basename(dir)).toMatch(/^thint-zsh-.{6}$/);
+  expect(dir).not.toContain(String(process.pid));
+  if (process.platform !== "win32") expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+  expect(getZdotdir()).toBe(dir);
+});
+
+describe("insideSession", () => {
+  const here = "/dev/ttys004";
+  const running = String(process.pid);
+  // a number no process has
+  const ended = "4194999";
+  test.each<[string, NodeJS.ProcessEnv, string | undefined, boolean]>([
+    ["a plain shell", {}, here, false],
+    ["the tab itself", { ISTERM: "1", ISTERM_TTY: here, ISTERM_PID: running }, here, true],
+    ["tmux or VS Code opened from the tab", { ISTERM: "1", ISTERM_TTY: "/dev/ttys001", ISTERM_PID: running }, here, false],
+    ["the number of the terminal given out again after the tab was closed", { ISTERM: "1", ISTERM_TTY: here, ISTERM_PID: ended }, here, false],
+    ["a session of an older version, or Windows", { ISTERM: "1" }, here, true],
+    ["a command without a terminal", { ISTERM: "1", ISTERM_TTY: "/dev/ttys001", ISTERM_PID: running }, undefined, true],
+  ])("%s", (_name, env, tty, inside) => {
+    expect(insideSession(env, () => tty)).toBe(inside);
+  });
+});
+
+// fish ran `thint` and closed itself whatever came back, so without thint on the PATH no tab could be opened
+test.each([Shell.Fish, Shell.Pwsh])("%s looks for thint before it hands the tab over", (shell) => {
+  expect(getShellConfig(shell)).toMatch(/command -q thint|Get-Command thint/);
 });
 
 describe("getShellSourceCommand", () => {
@@ -77,33 +107,5 @@ describe("getShellSourceCommand", () => {
   test("escapes shell-specific quote characters", () => {
     expect(getShellSourceCommand(Shell.Bash, "/tmp/user's config/init.sh")).toContain("'/tmp/user'\\''s config/init.sh'");
     expect(getShellSourceCommand(Shell.Pwsh, "/tmp/user's config/init.ps1")).toContain("'/tmp/user''s config/init.ps1'");
-  });
-});
-
-describe("hasLegacyShellConfig", () => {
-  test("detects the original shell plugin marker", () => {
-    expect(hasLegacyShellConfig("# terminalhinter shell plugin", Shell.Zsh, false)).toBe(true);
-  });
-
-  test("detects the original generated plugin path", () => {
-    expect(hasLegacyShellConfig("source ~/.terminalhinter/zsh/init.zsh", Shell.Zsh, false)).toBe(true);
-  });
-
-  test("detects the current path when it should be treated as legacy", () => {
-    expect(hasLegacyShellConfig("source ~/.terminalhinter/init/zsh/init.zsh", Shell.Zsh, true)).toBe(true);
-  });
-
-  test("allows the current path while legacy resources remain current", () => {
-    expect(hasLegacyShellConfig("source ~/.terminalhinter/init/zsh/init.zsh", Shell.Zsh, false)).toBe(false);
-  });
-});
-
-describe("shouldFlagLegacyResourcePlugin", () => {
-  test.each([
-    ["legacy resources without an XDG config", true, false, false],
-    ["migrated resources without an XDG config", false, false, true],
-    ["legacy resources with an XDG config", true, true, true],
-  ])("%s", (_case, usesLegacyResources, hasXdgConfig, expected) => {
-    expect(shouldFlagLegacyResourcePlugin(usesLegacyResources, hasXdgConfig)).toBe(expected);
   });
 });

@@ -10,7 +10,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 
 import pty from "node-pty";
 import type { IPty, IEvent } from "node-pty";
-import { Shell, startupFailedExitCode, userZdotdir, zdotdir } from "../utils/shell.js";
+import { getZdotdir, Shell, startupFailedExitCode, userZdotdir } from "../utils/shell.js";
 import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
 import { createShellEnvFile, readShellEnvFile } from "../utils/shellEnv.js";
 import xterm from "@xterm/headless";
@@ -550,7 +550,12 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   const env: Record<string, string> = {
     ...process.env,
     ISTERM: "1",
+    ISTERM_PID: String(process.pid),
   };
+  // these belong to the session this one was opened from (tmux or VS Code started in a terminalhinter tab)
+  delete env.ISTERM_TTY;
+  delete env.ISTERM_LOGIN;
+  delete env.ISTERM_ENV_FILE;
   if (underTest) env.ISTERM_TESTING = "1";
   if (login) env.ISTERM_LOGIN = "1";
 
@@ -566,7 +571,7 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
       return { ...env, PROMPT: `${IstermPromptStart}${prompt}${IstermPromptEnd}${cwd}` };
     }
     case Shell.Zsh: {
-      return { ...env, ZDOTDIR: zdotdir, USER_ZDOTDIR: userZdotdir };
+      return { ...env, ZDOTDIR: getZdotdir(), USER_ZDOTDIR: userZdotdir };
     }
   }
 

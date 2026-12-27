@@ -1,3 +1,9 @@
+# the terminal this session runs in: a shell that inherits ISTERM but has another terminal (tmux, screen or VS Code
+# opened from here) starts a terminalhinter of its own
+if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+	export ISTERM_TTY=$(tty)
+fi
+
 if [ -z "$ISTERM_LOGIN" ]; then
 	if [ -r ~/.bashrc ]; then
 		. ~/.bashrc
@@ -118,20 +124,29 @@ __is_update_prompt() {
     fi
 }
 
-__is_prompt_cmd_original() {
-	local __is_status=$?
+# the prompt commands from .bashrc read $? of the command that just ran, as they do without terminalhinter
+__is_set_status() {
+	return "${1:-0}"
+}
+
+__is_run_original_prompt_command() {
+	builtin local cmd
 	for cmd in "${__is_original_prompt_command[@]}"; do
+		__is_set_status "$__is_status"
 		eval "${cmd:-}"
 	done
+}
+
+__is_prompt_cmd_original() {
+	local __is_status=$?
+	__is_run_original_prompt_command
 	__is_precmd "$__is_status"
 }
 
 # handles when a user's PROMPT_COMMAND resets their prompt after the precmd hook is triggered
 __is_prompt_cmd_safe() {
 	local __is_status=$?
-	for cmd in "${__is_original_prompt_command[@]}"; do
-		eval "${cmd:-}"
-	done
+	__is_run_original_prompt_command
 	if [[ "$PS1" != "$__is_safe_PS1" ]]; then 
 		__is_precmd "$__is_status"
 		__is_safe_PS1="$PS1"

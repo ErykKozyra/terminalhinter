@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { Shell, supportedShells as shells } from "../utils/shell.js";
-import { inferShell, startupFailedExitCode } from "../utils/shell.js";
+import { inferShell, insideSession, startupFailedExitCode } from "../utils/shell.js";
 import { getConfig, loadConfig } from "../utils/config.js";
 import { Command } from "commander";
 import log from "../utils/log.js";
@@ -42,7 +42,7 @@ type RootCommandOptions = {
 
 export const action = (program: Command) => async (options: RootCommandOptions) => {
   const startupTiming = startTiming();
-  const inISTerm = process.env.ISTERM === "1";
+  const inISTerm = insideSession();
   if (options.check || inISTerm) {
     const { renderConfirmation } = await import("../ui/ui-status.js");
     process.stdout.write(renderConfirmation(inISTerm));

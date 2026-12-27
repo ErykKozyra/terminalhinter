@@ -73,7 +73,10 @@ export const createShellEnvFile = (): string | undefined => {
 export const readShellEnvFile = (file: string | undefined) => {
   if (file == null) return;
   try {
-    setShellEnv(parseShellEnv(fs.readFileSync(file, "utf8")));
+    const report = fs.readFileSync(file, "utf8");
+    // read once, then empty: keys and tokens from the environment do not lie on the disk for the rest of the session
+    fs.truncateSync(file);
+    setShellEnv(parseShellEnv(report));
   } catch {
     // a report that cannot be read leaves the last good one in place
   }

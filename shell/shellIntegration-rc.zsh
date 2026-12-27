@@ -1,5 +1,23 @@
 autoload -U add-zsh-hook
 
+# /etc/zshrc on macOS puts HISTFILE, and the files of the sessions Terminal.app restores, into $ZDOTDIR. That is the
+# temporary folder of this session: without this the history of the shell was not read and went away with the tab.
+if [[ $HISTFILE == "$ZDOTDIR/.zsh_history" && $ZDOTDIR != "$USER_ZDOTDIR" ]]; then
+	HISTFILE=$USER_ZDOTDIR/.zsh_history
+	if [[ $SHELL_SESSION_DIR == "$ZDOTDIR"/* ]]; then
+		for __is_name in ${(k)parameters[(I)SHELL_SESSION_*]}; do
+			[[ ${(P)__is_name} == "$ZDOTDIR"/* ]] && typeset -g "$__is_name=$USER_ZDOTDIR${(P)__is_name#$ZDOTDIR}"
+		done
+		unset __is_name
+		command mkdir -m 700 -p "$SHELL_SESSION_DIR"
+		# a window Terminal.app has restored goes on with its own history
+		if [[ -s $SHELL_SESSION_HISTFILE ]] && (( ${+functions[shell_session_history_enable]} )); then
+			fc -R "$SHELL_SESSION_HISTFILE"
+			shell_session_history_enable
+		fi
+	fi
+fi
+
 if [[ -f $USER_ZDOTDIR/.zshrc ]]; then
 	ZDOTDIR=$USER_ZDOTDIR
 	. $USER_ZDOTDIR/.zshrc
