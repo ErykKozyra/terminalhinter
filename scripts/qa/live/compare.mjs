@@ -36,9 +36,9 @@ const which = (bin) => {
 };
 
 // a terminal window with a program in it
-const openWindow = (cmd, args, { env, cwd, cols = 80, rows = 24 }) => {
+const openWindow = (cmd, args, { env, cwd, cols = 80, rows = 24, term: name = "xterm-256color" }) => {
   const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 5000 });
-  const p = pty.spawn(cmd, args, { name: "xterm-256color", cols, rows, cwd, env });
+  const p = pty.spawn(cmd, args, { name, cols, rows, cwd, env });
   let changedAt = Date.now();
   let exit = null;
   let closed = false;
@@ -253,6 +253,20 @@ const familyOf = (pid) => {
   return family;
 };
 
+// what the hooks of a config wrote down, without thint's own functions
+const runThree = async (win) => {
+  await win.run("echo one");
+  await win.run("echo two | cat");
+  await win.run("sh -c 'exit 7'");
+  return {};
+};
+const hooksOf = (home) => ({
+  hooks: read(path.join(home, "hooks"))
+    .split("\n")
+    // thint's own functions, and the hidden shell that lists the aliases
+    .filter((l) => l !== "" && !/__is_|trap - DEBUG EXIT/.test(l)),
+});
+
 const all = ["zsh", "bash", "fish", "pwsh"];
 const cases = [
   ...historyCases("zsh"),
@@ -307,11 +321,14 @@ const cases = [
   },
   {
     name: "hooks from the config run once",
-    shells: ["zsh", "bash"],
+    shells: ["zsh", "bash", "fish"],
     login: true,
     rc: {
       zsh: 'precmd_functions+=(qa_precmd)\nqa_precmd() { echo precmd >> ~/hooks }\npreexec_functions+=(qa_preexec)\nqa_preexec() { echo "preexec $1" >> ~/hooks }\nzshexit() { echo exit >> ~/hooks }',
       bash: "PROMPT_COMMAND='echo precmd >> ~/hooks'\ntrap 'echo exit >> ~/hooks' EXIT",
+      fish: ["fish_prompt", "fish_preexec", "fish_postexec", "fish_exit"]
+        .map((event) => `function qa_${event} --on-event ${event}; echo "${event} $argv" >> ~/hooks; end`)
+        .join("\n"),
     },
     files: (home) => {
       fs.writeFileSync(path.join(home, ".zlogout"), "echo logout >> ~/hooks\n");
@@ -328,6 +345,184 @@ const cases = [
       const hooks = read(path.join(home, "hooks")).trim().split("\n");
       return { hooks: shell === "bash" ? hooks.sort() : hooks };
     },
+  },
+  {
+    // how starship times commands in the bash of macOS
+    name: "a DEBUG trap and a prompt command that take turns",
+    shells: ["bash"],
+    rc: `qa_debug() { [ "$qa_ready" = yes ] || return 0; qa_ready=no; echo "start $1" >> ~/hooks; }
+trap 'qa_debug "$BASH_COMMAND"' DEBUG
+qa_prompt() { echo end >> ~/hooks; qa_ready=yes; }
+PROMPT_COMMAND=qa_prompt`,
+    session: runThree,
+    after: hooksOf,
+  },
+  {
+    name: "bash-preexec from the config",
+    shells: ["bash"],
+    rc: `. '${path.join(here, "fixtures/bash-preexec.sh")}'
+qa_preexec() { echo "preexec $1" >> ~/hooks; }
+preexec_functions+=(qa_preexec)
+qa_precmd() { echo "precmd $? \${BP_PIPESTATUS[*]}" >> ~/hooks; }
+precmd_functions+=(qa_precmd)
+qa_prompt_command() { echo "prompt command $?" >> ~/hooks; }
+PROMPT_COMMAND="qa_prompt_command; $PROMPT_COMMAND"
+trap 'echo "debug $BASH_COMMAND" >> ~/hooks' DEBUG`,
+    session: runThree,
+    after: hooksOf,
+  },
+  {
+    name: "exit codes of a pipeline in the prompt",
+    shells: ["bash"],
+    rc: `PROMPT_COMMAND='qa_codes="$? \${PIPESTATUS[*]}"'\nPS1='[$qa_codes] bash \\$ '`,
+    session: async (win) => {
+      for (const command of ["false | true | (exit 3)", "(exit 4)", "! false | true", "echo fine"]) await win.run(command);
+      return { screen: win.text() };
+    },
+  },
+  {
+    // an array is for bash 5.1 and newer; older ones run its first command only
+    name: "several prompt commands",
+    shells: ["bash"],
+    rc: `qa_first() { qa_code=$?; echo "first $qa_code" >> ~/hooks; }
+qa_second() { echo "second $?" >> ~/hooks; PS1="[$qa_code] bash \\$ "; }
+PROMPT_COMMAND=(qa_first qa_second)`,
+    session: async (win) => ({ ...(await runThree(win)), screen: win.text() }),
+    after: hooksOf,
+  },
+  {
+    name: "an exported prompt command and a second bash",
+    shells: ["bash"],
+    rc: `export PROMPT_COMMAND="qa_code=$?; \${PROMPT_COMMAND}"\nexport PS1`,
+    session: async (win) => {
+      await win.run("bash", 900);
+      await win.run("echo inside");
+      await win.run("bash --norc --noprofile", 900);
+      await win.run("echo inside, too");
+      return { screen: win.text() };
+    },
+  },
+  ...[
+    ["", {}],
+    [" in tmux, in a folder behind a link", { term: "tmux-256color", cwd: "link to the project" }],
+  ].map(([where, window]) => ({
+    name: `the environment${where}`,
+    shells: all,
+    ...window,
+    files: (home) => {
+      fs.mkdirSync(path.join(home, "project"));
+      fs.symlinkSync("project", path.join(home, "link to the project"));
+    },
+    session: async (win) => {
+      await win.run("env > ~/env");
+      // the folder, the mask, the limits, the signals that are ignored and the settings of the terminal
+      await win.run("sh -c 'pwd; umask; ulimit -a; trap; stty -a' > ~/state");
+      return {};
+    },
+    after: (home, shell) => ({
+      env: read(path.join(home, "env"))
+        .replaceAll(home, "~")
+        .split("\n")
+        // (macOS gives every program it starts the last one; PowerShell counts SHLVL up when it starts a program)
+        .filter((l) => /^\w+=/.test(l) && !/^(ISTERM\w*|_|__CF_USER_TEXT_ENCODING)=/.test(l) && !(shell === "pwsh" && l.startsWith("SHLVL=")))
+        .sort(),
+      state: read(path.join(home, "state")).replaceAll(home, "~"),
+    }),
+  })),
+  ...["export ZDOTDIR=~/.config/zsh", "ZDOTDIR=~/.config/zsh"].flatMap((line) =>
+    [false, true].map((login) => ({
+      name: `${line} in ~/.zshenv${login ? ", login shell" : ""}`,
+      shells: ["zsh"],
+      login,
+      rcFile: ".config/zsh/.zshrc",
+      rc: "qa_from_zshrc() { echo from-zshrc }\necho zshrc >> ~/hooks",
+      files: (home) => {
+        fs.writeFileSync(path.join(home, ".zshenv"), `echo zshenv >> ~/hooks\n${line}\nqa_from_zshenv() { echo from-zshenv }\n`);
+        fs.mkdirSync(path.join(home, ".config/zsh"), { recursive: true });
+        for (const file of ["zprofile", "zlogin", "zlogout"]) fs.writeFileSync(path.join(home, `.config/zsh/.${file}`), `echo ${file} >> ~/hooks\n`);
+      },
+      session: async (win) => {
+        await win.run("{ typeset -p ZDOTDIR HISTFILE; qa_from_zshenv; qa_from_zshrc; env | grep ZDOTDIR; } > ~/state 2>&1");
+        await win.run("exit");
+        return { code: await win.waitExit() };
+      },
+      // the shell around the one with the list reads .zshenv and .zprofile too, before the startup lines
+      after: (home) => ({ state: read(path.join(home, "state")).replaceAll(home, "~"), hooks: [...new Set(read(path.join(home, "hooks")).split("\n"))] }),
+    })),
+  ),
+  {
+    name: "set -u in the config",
+    shells: ["zsh", "bash"],
+    rc: { zsh: "setopt no_unset", bash: "set -u" },
+    session: async (win, shell) => {
+      await win.run(failWith[shell]);
+      await win.run("cd /");
+      await win.run("echo $qa_nothing");
+      await win.run("echo fine");
+      return { screen: win.text() };
+    },
+  },
+  {
+    name: "set -e in the config",
+    shells: ["zsh", "bash"],
+    rc: { zsh: "setopt err_exit", bash: "set -e" },
+    session: async (win) => {
+      await win.run("! true");
+      await win.run("false || echo fine");
+      const screen = win.text();
+      await win.run("false");
+      return { screen, code: await win.waitExit(3000) };
+    },
+  },
+  {
+    name: "Set-StrictMode in the profile",
+    shells: ["pwsh"],
+    rc: "Set-StrictMode -Version Latest",
+    session: async (win, shell) => {
+      await win.run(failWith[shell]);
+      await win.run("cd /");
+      await win.run("$qa_nothing");
+      await win.run("echo fine");
+      return { screen: win.text() };
+    },
+  },
+  {
+    name: "a prompt command nobody may change",
+    shells: ["bash"],
+    rc: "PROMPT_COMMAND='qa_code=$?'\nPS1='[$qa_code] bash \\$ '\nreadonly PROMPT_COMMAND",
+    session: async (win) => {
+      await runThree(win);
+      return { screen: win.text() };
+    },
+  },
+  {
+    name: "a terminal that knows no escape codes (TERM=dumb)",
+    shells: all,
+    term: "dumb",
+    session: async (win) => {
+      await win.run("echo fine");
+      return { screen: win.text() };
+    },
+  },
+  {
+    name: "a line that starts with a space and the history",
+    shells: ["zsh", "bash", "fish"],
+    rc: {
+      zsh: "HISTFILE=~/.zsh_history\nHISTSIZE=1000\nSAVEHIST=1000\nsetopt hist_ignore_space",
+      bash: "HISTCONTROL=ignoreboth",
+    },
+    session: async (win) => {
+      await win.run(" echo qa-secret");
+      await win.run("echo qa-public");
+      await win.run("exit");
+      return { code: await win.waitExit() };
+    },
+    after: (home, shell) => ({
+      saved: read(shell === "fish" ? path.join(home, ".local/share/fish/fish_history") : historyFile(shell, home))
+        .split("\n")
+        .filter((l) => l.includes("qa-"))
+        .map((l) => l.replace(/.*(echo.*)/, "$1")),
+    }),
   },
   {
     name: "colors after a resize",
@@ -352,26 +547,29 @@ const cases = [
       );
       return {};
     },
-    // thint's own helpers all start with __is_ (and bash-preexec, which bash needs for them, with __bp_)
+    // thint's own helpers all start with __is_
     after: (home) => ({
       state: read(path.join(home, "state"))
         .split("\n")
-        .filter((l) => !/__is_|__bp_|bash_preexec|^add-zsh-hook$|^declare -f (precmd|preexec)$/.test(l)),
+        .filter((l) => !/__is_|^add-zsh-hook$/.test(l)),
     }),
   },
 ];
 
 // What a plain shell has no part in: where terminalhinter starts and where it stays out. `wrong` says what is off.
 const listOpen = (win) => (win.text().match(/╭/g) ?? []).length;
-const typeAndCount = async (win) => {
+const openAndClose = async (win) => {
   await win.type("cd ");
   await win.waitFor(() => listOpen(win) > 0, 3000);
   await win.settle(400);
   const lists = listOpen(win);
+  const column = Math.max(...win.lines().map((l) => l.indexOf("╭")));
   win.send("\x15");
   await win.settle(300);
-  return lists;
+  return { lists, column };
 };
+const typeAndCount = async (win) => (await openAndClose(win)).lists;
+const stillThere = ({ text, exit }) => [exit != null && `the tab closed with ${exit}`, !/^still-here/m.test(text) && `no answer:\n${text}`];
 const checks = [
   {
     name: "tmux opened from a tab has a list of its own",
@@ -388,6 +586,32 @@ const checks = [
       return { lists, listsAfter };
     },
     wrong: ({ lists, listsAfter }) => [lists !== 1 && `${lists} lists in tmux`, listsAfter !== 1 && `${listsAfter} lists back in the tab`],
+  },
+  {
+    // oh-my-zsh does it at every prompt
+    name: "a prompt that names the tmux window has the list in its place",
+    shells: ["zsh", "bash"],
+    needs: "tmux",
+    files: (home) => fs.writeFileSync(path.join(home, ".bash_profile"), ". ~/.bashrc\n"),
+    rc: {
+      zsh: `precmd() { [[ -z $qa_name ]] || print -n "\\ek$qa_name\\e\\\\" }`,
+      bash: `PROMPT_COMMAND='[[ -z $qa_name ]] || printf "\\ek%s\\e\\\\" "$qa_name"'`,
+    },
+    session: async (win, shell, { home }) => {
+      await win.run(`tmux -L qa-${path.basename(home)} -f /dev/null new-session`, 1200);
+      await win.waitFor(() => win.lines().some((l) => promptText.test(l)), 15_000);
+      const before = await openAndClose(win);
+      await win.run("qa_name=a-long-name-for-a-window", 600);
+      const after = await openAndClose(win);
+      const text = win.text();
+      await win.run("exit", 800);
+      return { before, after, text };
+    },
+    wrong: ({ before, after, text }) => [
+      (before.lists !== 1 || after.lists !== 1) && `${before.lists} and ${after.lists} lists`,
+      before.column !== after.column && `the list is in column ${after.column}, not ${before.column}`,
+      !text.includes("a-long-name-for-a") && `no window name:\n${text}`,
+    ],
   },
   {
     name: "a recorder in a tab (script) shows one list, not two",
@@ -438,6 +662,14 @@ const checks = [
       lists !== 1 && `${lists} lists:\n${text}`,
     ],
   },
+  // (PowerShell itself cannot read a line then)
+  {
+    name: "a temp folder that is not there does not matter",
+    shells: ["zsh", "bash", "fish"],
+    files: (home) => fs.rmdirSync(path.join(home, "tmp")),
+    session: async (win) => ({ lists: await typeAndCount(win), text: win.text() }),
+    wrong: ({ lists, text }) => [lists !== 1 && `${lists} lists:\n${text}`],
+  },
   {
     name: "a removed terminalhinter leaves a working shell",
     shells: ["zsh", "bash", "fish", "pwsh"],
@@ -446,20 +678,34 @@ const checks = [
       await win.run("echo still-here");
       return { text: win.text(), exit: win.exit() };
     },
-    wrong: ({ text, exit }) => [exit != null && `the tab closed with ${exit}`, !/^still-here/m.test(text) && `no answer:\n${text}`],
+    wrong: stillThere,
   },
+  // a binary for another processor, or one the system ends at once
+  ...[126, 137].map((code) => ({
+    name: `a terminalhinter that ends at once with ${code} leaves a working shell`,
+    shells: ["zsh", "bash", "fish", "pwsh"],
+    endsWith: code,
+    session: async (win) => {
+      await win.run("echo still-here");
+      return { text: win.text(), exit: win.exit() };
+    },
+    wrong: stillThere,
+  })),
 ];
 
-const setup = {
-  startupLines: (shell, home) => {
-    const init = path.join(home, ".local/share/terminalhinter/init", shell);
-    const file = path.join(init, { zsh: "init.zsh", bash: "init.sh", fish: "init.fish", pwsh: "init.ps1" }[shell]);
-    return shell === "pwsh"
-      ? `if (Test-Path '${file}') { . '${file}' }`
-      : shell === "fish"
-      ? `test -f '${file}' && source '${file}'`
-      : `[[ -f '${file}' ]] && source '${file}'`;
-  },
+const initFile = Object.fromEntries(
+  Object.entries({ zsh: "init.zsh", bash: "init.sh", fish: "init.fish", pwsh: "init.ps1" }).map(([shell, file]) => [
+    shell,
+    path.join(".local/share/terminalhinter/init", shell, file),
+  ]),
+);
+const startupLines = (shell, home) => {
+  const file = path.join(home, initFile[shell]);
+  return shell === "pwsh"
+    ? `if (Test-Path '${file}') { . '${file}' }`
+    : shell === "fish"
+    ? `test -f '${file}' && source '${file}'`
+    : `[[ -f '${file}' ]] && source '${file}'`;
 };
 
 const pathWithoutThint = (process.env.PATH ?? "")
@@ -468,22 +714,30 @@ const pathWithoutThint = (process.env.PATH ?? "")
   .join(":");
 
 // one session, without terminalhinter or with it
-const runSession = async (c, shell, withThint, { base, homeTemplate, shimDir }) => {
+const runSession = async (c, shell, withThint, { base, homeTemplate, shimDir, program }) => {
   const home = fs.mkdtempSync(path.join(base, "home-"));
   // a cheap copy where the disk can do it (the released binary brings 180 MB)
   if (withThint) fs.cpSync(homeTemplate, home, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
   fs.mkdirSync(path.join(home, "tmp"), { recursive: true });
   c.files?.(home, shell);
-  const rc = path.join(home, rcFile[shell]);
+  if (c.endsWith != null) {
+    const broken = path.join(home, "broken/thint");
+    fs.mkdirSync(path.dirname(broken));
+    fs.writeFileSync(broken, `#!/bin/sh\nexit ${c.endsWith}\n`, { mode: 0o755 });
+    // the startup lines of the released program start it from its own place, not from the PATH
+    const init = path.join(home, initFile[shell]);
+    if (program != null) fs.writeFileSync(init, read(init).replaceAll(fs.realpathSync(program), broken));
+  }
+  const rc = path.join(home, c.rcFile ?? rcFile[shell]);
   fs.mkdirSync(path.dirname(rc), { recursive: true });
   const own = typeof c.rc === "string" ? c.rc : c.rc?.[shell] ?? "";
-  fs.writeFileSync(rc, [withThint ? setup.startupLines(shell, home) : "", statusPrompt[shell], own, ""].join("\n"));
+  fs.writeFileSync(rc, [withThint ? startupLines(shell, home) : "", statusPrompt[shell], own, ""].join("\n"));
   const env = {
     HOME: home,
     USER: os.userInfo().username,
     LOGNAME: os.userInfo().username,
     SHELL: which(shell),
-    PATH: c.withoutThint ? pathWithoutThint : `${shimDir}:${process.env.PATH}`,
+    PATH: c.withoutThint ? pathWithoutThint : `${c.endsWith != null ? path.join(home, "broken") + ":" : ""}${shimDir}:${process.env.PATH}`,
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
     LANG: "en_US.UTF-8",
@@ -495,12 +749,14 @@ const runSession = async (c, shell, withThint, { base, homeTemplate, shimDir }) 
     ...(c.env ?? {}),
   };
   const flags = shell === "pwsh" ? ["-NoLogo"] : c.login ? ["-l"] : ["-i"];
-  const win = openWindow(which(shell), flags, { env, cwd: home });
+  const win = openWindow(which(shell), flags, { env, cwd: path.join(home, c.cwd ?? ""), term: c.term });
   try {
     if (!(await win.waitFor(() => win.lines().some((l) => promptText.test(l)), 25_000))) return { error: `no prompt; screen:\n${win.text()}` };
     await win.settle(500);
     const record = await c.session(win, shell, { home, env, flags });
-    return { ...record, ...(c.after?.(home, shell) ?? {}) };
+    // an error that took the list away in the tab, written down for thint doctor
+    const listOff = read(path.join(home, ".local/share/terminalhinter/log/last-failure.txt"));
+    return { ...record, ...(c.after?.(home, shell) ?? {}), ...(listOff === "" ? {} : { listOff }) };
   } catch (e) {
     return { error: String(e?.stack ?? e) };
   } finally {
@@ -572,6 +828,7 @@ export const compareSessions = async ({ bin, shells, only, jobs = 3, skip = () =
         .filter((c) => !skip(titleOf(c), shell))
         .map((c) => [c, shell]),
     );
+  const place = { base, homeTemplate, shimDir, program: bin.length === 1 ? bin[0] : undefined };
   const results = [];
   const worker = async () => {
     for (let next = todo.shift(); next != null; next = todo.shift()) {
@@ -579,14 +836,11 @@ export const compareSessions = async ({ bin, shells, only, jobs = 3, skip = () =
       const started = Date.now();
       const compareOnce = async () => {
         if (c.wrong != null) {
-          const thint = await runSession(c, shell, true, { base, homeTemplate, shimDir });
-          const wrong = thint.error != null ? [thint.error] : c.wrong(thint).filter(Boolean);
+          const thint = await runSession(c, shell, true, place);
+          const wrong = thint.error != null ? [thint.error] : [...c.wrong(thint), thint.listOff && `the list went off: ${thint.listOff}`].filter(Boolean);
           return { plain: {}, thint, same: wrong.length === 0, wrong };
         }
-        const [plain, thint] = await Promise.all([
-          runSession(c, shell, false, { base, homeTemplate, shimDir }),
-          runSession(c, shell, true, { base, homeTemplate, shimDir }),
-        ]);
+        const [plain, thint] = await Promise.all([runSession(c, shell, false, place), runSession(c, shell, true, place)]);
         return { plain, thint, same: plain.error == null && isSame(plain, thint) };
       };
       let r = await compareOnce();

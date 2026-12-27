@@ -1,0 +1,170 @@
+# Enter runs what was typed when it is whole as it stands, although the list has a longer word that starts with it; and
+# what the list has for lines that are easy to get wrong. The width of the window changes nothing for most of them.
+
+- name: a dot for this folder runs as typed
+  sizes: [80x24]
+  files:
+    .hidden-note: "x\n"
+  steps:
+    - type: "git add ."
+    - key: ENTER
+      expect_ran: "git add ."
+
+- name: a new folder next to one with a longer name
+  sizes: [80x24]
+  skip_shells: [cmd]
+  files:
+    src/components-old/x.txt: "x\n"
+  steps:
+    - type: "mkdir src/comp"
+      list_has: "components{sep}"
+    - key: ENTER
+      expect_ran: "mkdir src/comp"
+    - type: "touch src/ind<ENTER>"
+      expect_ran: "touch src/ind"
+
+- name: a new tag next to a longer one
+  sizes: [80x24]
+  steps:
+    - type: "git tag v1.0.1<ENTER>"
+      wait: 400
+    - type: "git tag v1.0"
+      list_has: "v1.0.1"
+    - key: ENTER
+      expect_ran: "git tag v1.0"
+    - type: "git tag -d v1.0."
+      list_has: "v1.0.1"
+    - key: TAB
+      expect_line: "git tag -d v1.0.1"
+
+- name: a function and an alias of the shell typed in full
+  sizes: [80x24]
+  skip_shells: [cmd, powershell]
+  steps:
+    - type: "tre() { echo one-letter-less; }<ENTER>"
+      only_shells: [zsh, bash]
+    - type: "function tre; echo one-letter-less; end<ENTER>"
+      only_shells: [fish]
+    - type: "function tre { echo one-letter-less }<ENTER>"
+      only_shells: [pwsh]
+    - type: "tre"
+      wait: 500
+    - key: ENTER
+      expect_ran: "tre"
+      expect: "one-letter-less"
+
+- name: an option with a value of its own after the sign
+  sizes: [80x24]
+  shells: [zsh, bash]
+  steps:
+    - type: "ls --color"
+      wait: 300
+    - key: ENTER
+      expect_ran: "ls --color"
+
+- name: options in the other case are other options
+  sizes: [80x24]
+  steps:
+    - type: "git commit -s"
+      wait: 300
+    - key: ENTER
+      expect_ran: "git commit -s"
+
+- name: the options after a script are its own
+  sizes: [80x24]
+  files:
+    main.py: "print('hi')\n"
+  steps:
+    - type: "python3 main.py -"
+      wait: 500
+      expect_list: false
+
+- name: a command of several lines has a list on the last one
+  shells: [zsh, fish]
+  steps:
+    - type: "echo one &&"
+    - raw: "\e\r"
+      wait: 300
+    - type: "git che"
+      list_has: "checkout"
+    - key: TAB
+      wait: 300
+      expect_regex: "^ *git checkout *$"
+
+- name: a pasted command of several lines has a list on the last one
+  shells: [unix:zsh, unix:fish]
+  steps:
+    - paste: "git commit \\\n  --am"
+      wait: 300
+      list_has: "--amend"
+
+- name: files whose names mean something else at the start of a word
+  sizes: [80x24]
+  shells: [zsh, bash, fish]
+  files:
+    ~/kept.txt: "x\n"
+    -dash.txt: "with a dash\n"
+  steps:
+    - type: "ls ./~"
+      wait: 300
+    - key: C-U
+    - type: "cat ./-d"
+      list_has: "-dash.txt"
+    - key: TAB
+      expect_line: "cat ./-dash.txt"
+    - key: ENTER
+      expect: "with a dash"
+
+- name: changed files behind a folder, with letters outside English
+  sizes: [80x24]
+  skip_shells: [cmd]
+  files:
+    src/gęślą jaźń.txt: "x\n"
+  steps:
+    - type: "git add src/"
+      list_has: "gęślą jaźń.txt"
+    - type: "g"
+    - key: TAB
+      wait: 300
+    - key: ENTER
+      wait: 400
+    - type: "git status --short -uno | cat<ENTER>"
+      expect_regex: "^A +"
+
+- name: the branches of the repository you went to, not of the one the tab was opened in
+  sizes: [80x24]
+  skip_shells: [cmd]
+  steps:
+    - type: "git init -q ../second<ENTER>"
+      wait: 300
+    - type: "cd ../second/<ENTER>"
+      wait: 300
+    - type: "git commit -q --allow-empty -m one<ENTER>"
+      wait: 400
+    - type: "git branch only-here<ENTER>"
+      wait: 400
+    - type: "git branch -d "
+      list_has: "only-here"
+      list_not: "fix/cart-total"
+
+- name: the packages to take out of a project
+  sizes: [80x24]
+  shells: [unix:zsh, unix:fish]
+  files:
+    package.json: '{ "name": "x", "dependencies": { "left-pad": "1.3.0" } }'
+  steps:
+    - type: "npm uninstall "
+      list_has: "left-pad"
+
+- name: Tab as in a shell adds what the files share
+  sizes: [80x24]
+  shells: [zsh, bash, fish]
+  config: { tabBehavior: "shell" }
+  files:
+    src/service.ts: "x\n"
+    src/server.ts: "x\n"
+  steps:
+    - type: "cat src/s"
+      list_has: "service.ts"
+    - key: TAB
+      expect_line: "cat src/serv"

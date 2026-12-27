@@ -6,7 +6,7 @@
 // and that the shell still answers at the end.
 //
 //   node scripts/qa/live/run.mjs [--bin "node build/index.js"] [--shells zsh,bash] [--sizes 80x24,40x10]
-//        [--only name-part] [--jobs 2] [--out results.json] [--keep]
+//        [--only "name part|another name part"] [--jobs 2] [--out results.json] [--keep]
 //
 // A full run (no --only) with the 80x24 size also compares each shell with the same shell without thint (compare.mjs);
 // --no-compare leaves that out.
@@ -47,7 +47,7 @@ const which = (bin) => {
 };
 const shells = (opt("shells") ?? defaultShells.join(",")).split(",").filter(Boolean);
 const sizes = (opt("sizes") ?? "80x24,40x10,200x60").split(",").map((s) => s.split("x").map(Number));
-const only = opt("only");
+const only = opt("only")?.split("|");
 const jobs = Number(opt("jobs", String(Math.max(1, Math.min(4, os.cpus().length - 1)))));
 const out = opt("out");
 const keep = flag("keep");
@@ -141,7 +141,16 @@ const rcFor = (shell, home) => {
       return [
         [
           ".bashrc",
-          `PS1='${prompt}'\nHISTFILE=~/.bash_history\n__qa_log() { printf '%s\\n' "$1" >> ${JSON.stringify(log)}; }\npreexec_functions+=(__qa_log)\n`,
+          // the line that is about to run, like preexec in zsh: a DEBUG trap, once after each prompt
+          `PS1='${prompt}'\nHISTFILE=~/.bash_history
+__qa_log() {
+  [[ -n $__qa_ready && $BASH_COMMAND != __is_* && $BASH_COMMAND != __qa_* ]] || return 0
+  __qa_ready=
+  HISTTIMEFORMAT= builtin history 1 | sed '1 s/^ *[0-9]*[* ] //' >> ${JSON.stringify(log)}
+}
+trap __qa_log DEBUG
+PROMPT_COMMAND='__qa_ready=1'
+`,
         ],
       ];
     case "fish":
@@ -176,12 +185,21 @@ const rcFor = (shell, home) => {
 // everything a run writes lives in one folder of its own
 const base = fs.mkdtempSync(path.join(process.env.QA_TMP ?? os.tmpdir(), "thint-qa-"));
 const fixtureTemplate = path.join(base, "fixture");
-const git = (cwd, ...a) =>
+const gitAt = (date, cwd, ...a) =>
   execFileSync("git", a, {
     cwd,
-    stdio: "ignore",
-    env: { ...process.env, GIT_AUTHOR_NAME: "qa", GIT_AUTHOR_EMAIL: "qa@example.com", GIT_COMMITTER_NAME: "qa", GIT_COMMITTER_EMAIL: "qa@example.com" },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "qa",
+      GIT_AUTHOR_EMAIL: "qa@example.com",
+      GIT_COMMITTER_NAME: "qa",
+      GIT_COMMITTER_EMAIL: "qa@example.com",
+      ...(date == null ? {} : { GIT_COMMITTER_DATE: date }),
+    },
   });
+const git = (cwd, ...a) => gitAt(undefined, cwd, ...a);
 const makeFixture = () => {
   const proj = path.join(fixtureTemplate, "shop");
   fs.mkdirSync(path.join(proj, "src", "components", "ui"), { recursive: true });
@@ -206,6 +224,9 @@ const makeFixture = () => {
   git(proj, "init", "-q", "-b", "main");
   git(proj, "add", ".");
   git(proj, "commit", "-q", "-m", "first commit");
+  // an id that starts with 3, so that every `git log -n 3` meets a commit it could be taken for
+  const now = Math.floor(Date.now() / 1000);
+  for (let i = 1; i < 300 && !git(proj, "rev-parse", "HEAD").startsWith("3"); i++) gitAt(`${now - i} +0000`, proj, "commit", "-q", "--amend", "--no-edit");
   for (const b of ["feature/login", "fix/cart-total", "release/1.2"]) git(proj, "branch", b);
   fs.writeFileSync(path.join(proj, "src", "index.ts"), "export const x = 1;\n");
   git(proj, "stash", "push", "-q", "-m", "half done cart");
@@ -243,6 +264,7 @@ const makeHomeTemplate = () => {
   });
 };
 
+let runNumber = 0;
 const runOne = async (scenario, shell, [cols, rows]) => {
   const home = fs.mkdtempSync(path.join(base, "home-"));
   fs.cpSync(homeTemplate, home, { recursive: true, verbatimSymlinks: true });
@@ -270,6 +292,8 @@ const runOne = async (scenario, shell, [cols, rows]) => {
     fs.writeFileSync(path.join(proj, file), text, { mode: text.startsWith("#!") ? 0o755 : 0o644 });
   }
   const cwd = scenario.cwd ? path.join(proj, scenario.cwd) : proj;
+  // a new tab opens in the home folder and the project comes with a cd: so it is in the narrow and in the wide window
+  const startsAtHome = cols !== 80 && shell !== "cmd" && !scenario.wrapper;
 
   const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 2000 });
   const env = {
@@ -324,7 +348,7 @@ const runOne = async (scenario, shell, [cols, rows]) => {
       ? ["screen", ["-q", "-S", `qa-${path.basename(home)}`, screenStart()]]
       : [binCmd, inner.slice(1)];
   if (scenario.wrapper === "tmux") env.TERM = "xterm-256color";
-  const p = pty.spawn(cmd, cmdArgs, { name: "xterm-256color", cols, rows, cwd, env });
+  const p = pty.spawn(cmd, cmdArgs, { name: "xterm-256color", cols, rows, cwd: startsAtHome ? home : cwd, env });
   let exited = null;
   p.onExit((e) => (exited = e));
   // no run takes longer than two minutes, whatever hangs
@@ -431,6 +455,8 @@ const runOne = async (scenario, shell, [cols, rows]) => {
     home,
     proj: isWin && shell === "bash" ? proj.replace(/\\/g, "/") : proj,
     sep: isWin && ["pwsh", "powershell", "cmd"].includes(shell) ? "\\" : "/",
+    // the runs go side by side, so each has a port of its own
+    port: 48_000 + (runNumber++ % 1000),
   };
   const fill = (s) => String(s).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? `{${k}}`);
   const started = Date.now();
@@ -439,12 +465,13 @@ const runOne = async (scenario, shell, [cols, rows]) => {
     const up = await waitFor(() => screenText().includes(prompt.trimEnd()), 20000);
     if (!up) throw new Error(`no prompt after 20 s; screen:\n${screenText()}`);
     await stable(400);
-    // one command first: bash-preexec skips the very first command of a session, and the log starts clean after it
+    // one command first, so that a session does not begin with the scenario; the log starts clean after it
     if (shell !== "cmd") {
-      p.write("true\r");
+      // (the space in front keeps the cd out of the history)
+      p.write(startsAtHome ? ` cd '${isWin && shell === "bash" ? cwd.replace(/\\/g, "/") : cwd}'\r` : "true\r");
       await stable(300);
       // the log starts clean once that first command is in it (PowerShell writes it a little later)
-      if (shell !== "bash") await waitFor(() => ran().includes("true"), 3000);
+      await waitFor(() => ran().length > 0, 3000);
       fs.writeFileSync(log, "");
     }
     let i = 0;
@@ -720,7 +747,7 @@ const main = async () => {
   makeFixture();
   makeShim();
   makeHomeTemplate();
-  const scenarios = loadScenarios().filter((s) => !only || s.name.includes(only));
+  const scenarios = loadScenarios().filter((s) => !only || only.some((part) => s.name.includes(part)));
   const installed = shells.filter((s) => {
     const ok = resolveShell(s) !== "";
     if (!ok) process.stderr.write(`skipping ${s}: not installed\n`);

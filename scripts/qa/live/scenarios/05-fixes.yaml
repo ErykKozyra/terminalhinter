@@ -92,13 +92,13 @@
   min_cols: 60
   shells: [zsh, bash, fish]
   steps:
-    - type: "node -e \"require('http').createServer().listen(48731)\" &<ENTER>"
+    - type: "node -e \"require('http').createServer().listen({port})\" &<ENTER>"
       wait: 1500
-    - type: "node -e \"require('http').createServer().listen(48731)\"<ENTER>"
+    - type: "node -e \"require('http').createServer().listen({port})\"<ENTER>"
       wait: 2500
       timeout: 6000
       list_has: "kill"
-      expect: "48731"
+      expect: "{port}"
     - key: C-U
     - type: "kill %1<ENTER>"
       wait: 300
