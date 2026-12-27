@@ -93,6 +93,27 @@ describe("filling a snippet", () => {
   test.each(fills)("%s with %j", (command, values, expected) => {
     expect(fillSnippet(command, values)).toBe(expected);
   });
+
+  // what is typed is text: it cannot end the quotes of the snippet or run something in them
+  const inQuotes: [Shell, string, string, string][] = [
+    [Shell.Zsh, 'git commit -m "{{what}}"', 'say "hi"', 'git commit -m "say \\"hi\\""'],
+    [Shell.Zsh, 'git commit -m "{{what}}"', "$(whoami) `id` $HOME", 'git commit -m "\\$(whoami) \\`id\\` \\$HOME"'],
+    [Shell.Zsh, "git commit -m '{{what}}'", "it's done", "git commit -m 'it'\\''s done'"],
+    [Shell.Zsh, `echo "it's {{what}}"`, "a b", `echo "it's a b"`],
+    [Shell.Zsh, 'echo \\"{{what}}', "a b", "echo \\\"'a b'"],
+    [Shell.Pwsh, "git commit -m '{{what}}'", "it's done", "git commit -m 'it''s done'"],
+    [Shell.Pwsh, 'git commit -m "{{what}}"', 'say "hi" $x', 'git commit -m "say `"hi`" `$x"'],
+    [Shell.Pwsh, "echo {{what}}", "it's", "echo 'it''s'"],
+    [Shell.Pwsh, 'cd "C:\\{{what}}"', "my dir", 'cd "C:\\my dir"'],
+  ];
+  test.each(inQuotes)("%s: %s with %s", (shell, command, value, expected) => {
+    expect(fillSnippet(command, { what: value }, shell)).toBe(expected);
+  });
+
+  test("a default inside quotes stays as its author wrote it", () => {
+    expect(fillSnippet('echo "{{where:$PWD}}"', {})).toBe('echo "$PWD"');
+    expect(fillSnippet('echo "{{where:$PWD}}"', { where: "$PWD" })).toBe('echo "$PWD"');
+  });
 });
 
 const previews: [string, string][] = [

@@ -10,6 +10,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { allResourcesPath } from "../utils/constants.js";
+import { writePrivateFile } from "../utils/privateFile.js";
 import { profileFile } from "../utils/startupBlock.js";
 
 const loadedAliases: { [key: string]: CommandToken[] | undefined } = {};
@@ -18,13 +19,28 @@ const aliasCommands: { [key: string]: string } = {};
 let aliasNames: string[] = [];
 const functionNames = new Set<string>();
 const platform = os.platform();
-const executeShellCommand = buildExecuteShellCommand(5_000);
+// A config can take its time (nvm, a slow network folder): the tab waits a second for the first list, which then comes
+// on its own. A listing cut off at the limit is a failed one, not a config without aliases.
+const listingTime = 30_000;
+const firstListingWait = 1_000;
+const executeShellCommand = buildExecuteShellCommand(listingTime);
+
+// what the config prints on its own (a greeting, neofetch) comes before this line and is no alias
+const aliasesMarker = "--- thint aliases ---";
+const functionsMarker = "--- thint functions ---";
+const afterMarker = (stdout: string) => (stdout.includes(aliasesMarker) ? stdout.slice(stdout.lastIndexOf(aliasesMarker) + aliasesMarker.length) : stdout);
+
+// The listing loads your config in a shell nobody sees: what the config does when a shell ends is not for this one.
+const bashListing = `echo '${aliasesMarker}'; alias; trap - EXIT`;
+// aliases, then your own functions with the file that defines them (zsh keeps that in $functions_source)
+const zshListing = `print -r -- '${aliasesMarker}'; alias; print -r -- '${functionsMarker}'; zmodload zsh/parameter 2>/dev/null; for f in \${(k)functions}; do print -r -- "$f\t\${functions_source[$f]}"; done; trap - EXIT; zshexit_functions=(); unfunction zshexit 2>/dev/null; true`;
 
 const fetchBashAliases = async (): Promise<string | undefined> => {
-  const shellTarget = platform == "win32" ? await gitBashPath() : Shell.Bash;
   const { stdout, stderr, status } = await executeShellCommand({
-    command: `'${shellTarget}'`,
-    args: ["-i", "-c", "alias"],
+    // Windows runs it through Git Bash, where the path with "Program Files" in it needs the quotes; elsewhere they
+    // would be a part of the name, and no program is called 'bash' with them
+    command: platform == "win32" ? `'${await gitBashPath()}'` : Shell.Bash,
+    args: ["-i", "-c", bashListing],
     cwd: process.cwd(),
     env: { ISTERM: "1" },
   });
@@ -39,15 +55,12 @@ const parseBashAliases = (stdout: string) =>
   stdout
     .trim()
     .split("\n")
+    .filter((line) => line.startsWith("alias "))
     .forEach((line) => {
       const [alias, ...commandSegments] = line.replace("alias ", "").replaceAll("'\\''", "'").split("=");
       aliasCommands[alias] = commandSegments.join("=").slice(1, -1);
       loadedAliases[alias] = parseCommand(aliasCommands[alias] + " ", Shell.Bash);
     });
-
-const functionsMarker = "--- thint functions ---";
-// aliases, then your own functions with the file that defines them (zsh keeps that in $functions_source)
-const zshListing = `alias; print -r -- '${functionsMarker}'; zmodload zsh/parameter 2>/dev/null; for f in \${(k)functions}; do print -r -- "$f\t\${functions_source[$f]}"; done`;
 
 const fetchZshAliases = async (): Promise<string | undefined> => {
   const { stdout, stderr, status } = await executeShellCommand({
@@ -122,7 +135,7 @@ const writeCache = (shell: Shell, stdout: string) => {
   if (file == null) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ shell, rcMtime: rcMtime(shell), at: Date.now(), stdout } satisfies AliasCache));
+    writePrivateFile(file, JSON.stringify({ shell, rcMtime: rcMtime(shell), at: Date.now(), stdout } satisfies AliasCache));
   } catch (e) {
     log.debug({ msg: "could not write the alias cache", e: (e as Error).message });
   }
@@ -132,8 +145,8 @@ const apply = (shell: Shell, stdout: string) => {
   for (const key of Object.keys(loadedAliases)) delete loadedAliases[key];
   for (const key of Object.keys(aliasCommands)) delete aliasCommands[key];
   functionNames.clear();
-  if (shell === Shell.Zsh) parseZshAliases(stdout);
-  else parseBashAliases(stdout);
+  if (shell === Shell.Zsh) parseZshAliases(afterMarker(stdout));
+  else parseBashAliases(afterMarker(stdout));
   aliasNames = Object.keys(aliasCommands).sort();
 };
 
@@ -154,7 +167,8 @@ export const loadAliases = async (shell: Shell) => {
     if (!fresh) void refresh(shell).catch((e) => log.debug({ msg: "alias refresh failed", e: (e as Error).message }));
     return;
   }
-  await refresh(shell);
+  const listing = refresh(shell).catch((e) => log.debug({ msg: "alias listing failed", e: (e as Error).message }));
+  await Promise.race([listing, new Promise((resolve) => setTimeout(resolve, firstListingWait).unref())]);
 };
 
 export const isShellFunction = (name: string) => functionNames.has(name);

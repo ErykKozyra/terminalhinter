@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
+import { Shell } from "../../utils/shell.js";
 
 export type Snippet = { name: string; command: string; description?: string };
 export type Field = { name: string; default?: string };
@@ -62,21 +63,39 @@ export const snippetFields = (command: string): Field[] => {
   return [...seen.values()];
 };
 
-// A value with spaces or shell characters gets single quotes, unless the field already sits inside quotes.
-const quoteValue = (value: string, insideQuotes: boolean) =>
-  insideQuotes || value === "" || /^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+// the quote that is still open at the end of the text
+const openQuote = (text: string, escapeChar: string): string | undefined => {
+  let quote: string | undefined;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === escapeChar && quote !== "'") i++;
+    else if (quote != null) quote = text[i] === quote ? undefined : quote;
+    else if (text[i] === '"' || text[i] === "'") quote = text[i];
+  }
+  return quote;
+};
 
-export const fillSnippet = (command: string, values: Record<string, string>): string => {
+// What you typed into a field is text, not a piece of the command: with spaces or characters of the shell in it, it
+// gets single quotes, and inside quotes of the snippet the characters that would end them or run something are escaped.
+const quoteValue = (value: string, quote: string | undefined, powershell: boolean): string => {
+  const apostrophe = powershell ? "''" : "'\\''";
+  if (quote === "'") return value.replaceAll("'", apostrophe);
+  if (quote === '"') return powershell ? value.replace(/["$`]/g, "`$&") : value.replace(/["$`\\]/g, "\\$&");
+  return value === "" || /^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", apostrophe)}'`;
+};
+
+export const fillSnippet = (command: string, values: Record<string, string>, shell: Shell = Shell.Bash): string => {
+  const powershell = shell === Shell.Pwsh || shell === Shell.Powershell;
   const defaults = new Map(snippetFields(command).map((f) => [f.name, f.default]));
   let out = "";
   let last = 0;
   for (const m of command.matchAll(fieldPattern)) {
-    const before = command.slice(last, m.index);
-    out += before;
-    // inside "..." or '...' when the text so far has an odd number of that quote
-    const text = command.slice(0, m.index);
-    const inside = (text.match(/(?<!\\)"/g)?.length ?? 0) % 2 === 1 || (text.match(/'/g)?.length ?? 0) % 2 === 1;
-    out += quoteValue(values[m[1]] || m[2]?.trim() || defaults.get(m[1]) || "", inside);
+    out += command.slice(last, m.index);
+    const quote = openQuote(command.slice(0, m.index), powershell ? "`" : "\\");
+    const typed = values[m[1]];
+    const value = typed || m[2]?.trim() || defaults.get(m[1]) || "";
+    // a default inside quotes was written for that place, by the author of the snippet
+    const own = !typed || typed === m[2]?.trim() || typed === defaults.get(m[1]);
+    out += quote != null && own ? value : quoteValue(value, quote, powershell);
     last = (m.index ?? 0) + m[0].length;
   }
   return out + command.slice(last);

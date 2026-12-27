@@ -545,3 +545,7 @@ export function wcswidth(s: string): number {
   }
   return result;
 }
+
+// How many times Backspace deletes something in this text: once for a wide character, although it fills two cells, and
+// once for a letter together with its accents.
+export const characterCount = (s: string): number => [...s].filter((c) => wcwidth(c.codePointAt(0) ?? 0) > 0).length;

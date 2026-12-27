@@ -10,7 +10,7 @@ import { getFixes } from "../../runtime/runtime.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "thint-fixes-"));
 fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { build: "tsc", dev: "vite", test: "jest", lint: "eslint .", "dev:web": "x" } }));
-for (const d of ["src", "packages", "Documents", "node_modules", "shared"]) fs.mkdirSync(path.join(dir, d));
+for (const d of ["src", "packages", "Documents", "node_modules", "shared", "My Notes"]) fs.mkdirSync(path.join(dir, d));
 fs.mkdirSync(path.join(dir, "packages", "web"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
@@ -337,6 +337,17 @@ const fileCases: [string, string, number, string, string][] = [
 describe("files and folders", () => {
   test.each(fileCases)("%s", async (_name, command, code, output, expected) => {
     expect((await fix(command, code, output))[0]).toBe(expected);
+  });
+  test("cd to a folder with a space goes in as one word", async () => {
+    const notes = (command: string, output: string, shell: string) =>
+      findFixes({ command, exitCode: 1, output, cwd: dir, shell }, () => commands, branches).then((f) => f[0]?.command);
+    expect(await notes("cd MyNotes", "cd: no such file or directory: MyNotes", "zsh")).toBe("cd My\\ Notes/");
+    expect(await notes("cd MyNotes", "Set-Location: Cannot find path 'MyNotes' because it does not exist.", "pwsh")).toBe("cd 'My Notes/'");
+  });
+  (process.platform === "win32" ? test.skip : test)("cd below a variable keeps the variable", async () => {
+    process.env.THINT_TEST_ROOT = dir;
+    expect((await fix("cd $THINT_TEST_ROOT/scr", 1, `cd: no such file or directory: ${dir}/scr`))[0]).toBe("cd $THINT_TEST_ROOT/src/");
+    delete process.env.THINT_TEST_ROOT;
   });
   // the root already ends in a slash: `cd /us` becomes cd /usr/, never cd //usr/
   (process.platform === "win32" ? test.skip : test)("cd at the root keeps one slash", async () => {

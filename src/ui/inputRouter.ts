@@ -7,7 +7,7 @@ import type { KeyPressEvent, SuggestionManager } from "./suggestionManager.js";
 
 type RouterOptions = {
   term: Pick<ISTerm, "write" | "noop" | "isAlternateBuffer">;
-  suggestions: Pick<SuggestionManager, "update" | "consumeRefreshRequest" | "invalidate" | "noteInput">;
+  suggestions: Pick<SuggestionManager, "update" | "consumeRefreshRequest" | "invalidate" | "noteInput" | "isFillingSnippet" | "pasteIntoField">;
   shell: Shell;
   hasVisibleSuggestions: () => boolean;
   requestSuggestions: () => void;
@@ -18,6 +18,7 @@ type RouterOptions = {
 export class InputRouter {
   readonly #options: RouterOptions;
   #pasting = false;
+  #pastedIntoField?: string; // the text of a paste that goes to the field of a snippet
 
   constructor(options: RouterOptions) {
     this.#options = options;
@@ -33,7 +34,18 @@ export class InputRouter {
 
     // A paste goes to the shell as it is. Its Tab, newline or arrow is text, not a key for the list: a pasted
     // newline must not accept an entry, and the shell (with bracketed paste) does not run what is pasted.
-    if (press.name === "paste-start") this.#pasting = true;
+    if (press.name === "paste-start") {
+      this.#pasting = true;
+      this.#pastedIntoField = suggestions.isFillingSnippet() ? "" : undefined;
+    }
+    if (this.#pasting && this.#pastedIntoField != null) {
+      if (press.name === "paste-end") {
+        suggestions.pasteIntoField(this.#pastedIntoField);
+        this.#pasting = false;
+        term.noop();
+      } else if (press.sequence >= " " || /^[\r\n\t]$/.test(press.sequence)) this.#pastedIntoField += press.sequence;
+      return;
+    }
     if (this.#pasting) {
       if (press.name === "paste-end") {
         this.#pasting = false;

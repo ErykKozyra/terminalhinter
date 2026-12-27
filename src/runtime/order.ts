@@ -13,23 +13,36 @@ import log from "../utils/log.js";
 
 export const orderPath = () => process.env.THINT_ORDER_FILE ?? path.join(allResourcesPath, "order.json");
 
-let orders: Record<string, string[]> | undefined;
+type Orders = Record<string, string[]>;
 
-const load = (): Record<string, string[]> => {
-  if (orders != null) return orders;
+let cache: { key: string; orders: Orders } | undefined;
+
+// Read again whenever the file changed: every tab keeps running, and an order set or forgotten in one of them (or by
+// `thint order reset`) counts in all of them. Kept forever, the old order came back with the next move in another tab.
+const load = (): Orders => {
+  let key = "none";
   try {
-    const parsed = JSON.parse(fs.readFileSync(orderPath(), "utf8")) as unknown;
-    orders = parsed != null && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+    const { mtimeMs, size, ino } = fs.statSync(orderPath());
+    key = `${orderPath()}|${ino}|${mtimeMs}|${size}`;
   } catch {
-    orders = {};
+    // no order set yet
   }
+  if (cache?.key === key) return cache.orders;
+  let orders: Orders = {};
+  try {
+    const parsed = key === "none" ? undefined : (JSON.parse(fs.readFileSync(orderPath(), "utf8")) as unknown);
+    if (parsed != null && typeof parsed === "object") orders = parsed as Orders;
+  } catch {
+    // a broken file counts as none
+  }
+  cache = { key, orders };
   return orders;
 };
 
-const save = () => {
+const save = (orders: Orders) => {
   try {
     fs.mkdirSync(path.dirname(orderPath()), { recursive: true });
-    fs.writeFileSync(orderPath(), JSON.stringify(orders ?? {}, null, 2) + "\n");
+    fs.writeFileSync(orderPath(), JSON.stringify(orders, null, 2) + "\n");
   } catch (e) {
     log.debug({ msg: "could not save the list order", e: (e as Error).message });
   }
@@ -46,7 +59,7 @@ export const setOrder = (context: string, names: string[]) => {
   const all = load();
   const kept = (all[context] ?? []).filter((n) => !names.includes(n));
   all[context] = [...names, ...kept];
-  save();
+  save(all);
 };
 
 export const hasCustomOrder = (): boolean => Object.keys(load()).length > 0;
@@ -58,11 +71,11 @@ export const resetOrder = (context?: string): number => {
   const all = load();
   const keys = context == null ? Object.keys(all) : Object.keys(all).filter((k) => k === context);
   for (const k of keys) delete all[k];
-  save();
+  save(all);
   return keys.length;
 };
 
 // for tests
 export const reloadOrder = () => {
-  orders = undefined;
+  cache = undefined;
 };

@@ -56,6 +56,22 @@ alias ls='ls --color=auto'`,
     expect(aliasExpand([{ token: "ls", complete: true, isOption: false, tokenLength: 2 }])).toMatchSnapshot();
   });
 
+  test("what the config prints is not taken for an alias, and bash is called by its own name", async () => {
+    mockGetConfig.mockReturnValue({ useAliases: true });
+    mockExecuteShellCommand.mockReturnValue({
+      stdout: `Welcome back! uptime=3 days
+--- thint aliases ---
+alias gs='git status'
+`,
+      status: 0,
+    });
+
+    await loadAliases(Shell.Bash);
+    expect(getAliasNames()).toEqual(["gs"]);
+    // on macOS and Linux it was started as 'bash', quotes included, and no such program exists
+    if (process.platform !== "win32") expect(mockExecuteShellCommand).toHaveBeenLastCalledWith(expect.objectContaining({ command: "bash" }));
+  });
+
   test("expand on zsh aliases", async () => {
     mockGetConfig.mockReturnValue({ useAliases: true });
     mockExecuteShellCommand.mockReturnValue({
@@ -109,7 +125,31 @@ describe("alias cache", () => {
     await loadAliases(Shell.Zsh);
     expect(mockExecuteShellCommand).not.toHaveBeenCalled();
     expect(getAliasNames()).toEqual(["gco"]);
+    if (process.platform !== "win32") expect(fs.statSync(process.env.THINT_ALIAS_CACHE).mode & 0o077).toBe(0);
     delete process.env.THINT_ALIAS_CACHE;
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a listing that took too long is not remembered as a config without aliases", async () => {
+    mockGetConfig.mockReturnValue({ useAliases: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "thint-alias-"));
+    process.env.THINT_ALIAS_CACHE = path.join(dir, "aliases.json");
+    mockExecuteShellCommand.mockReturnValue({ stdout: "", status: 124 });
+    await loadAliases(Shell.Zsh);
+    expect(fs.existsSync(process.env.THINT_ALIAS_CACHE)).toBe(false);
+    delete process.env.THINT_ALIAS_CACHE;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a slow config does not hold the tab back", async () => {
+    mockGetConfig.mockReturnValue({ useAliases: true });
+    let finish: (result: unknown) => void = () => {};
+    mockExecuteShellCommand.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const started = Date.now();
+    await loadAliases(Shell.Zsh);
+    expect(Date.now() - started).toBeLessThan(3000);
+    finish({ stdout: "late='echo late'", status: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getAliasNames()).toEqual(["late"]);
   });
 });

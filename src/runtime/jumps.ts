@@ -13,8 +13,11 @@ import path from "node:path";
 import { Suggestion } from "./model.js";
 import { topValues } from "./history.js";
 import { isSubsequence, SuggestionIcons } from "./suggestion.js";
+import { escapePath } from "./utils.js";
 import { allResourcesPath } from "../utils/constants.js";
 import { getConfig } from "../utils/config.js";
+import { addPathSeparator, Shell } from "../utils/shell.js";
+import { commandEnv } from "../utils/shellEnv.js";
 
 export type Bookmark = { name: string; path: string };
 
@@ -43,8 +46,6 @@ export const tildify = (dir: string): string => {
   return dir === home ? "~" : dir.startsWith(home + path.sep) ? "~" + dir.slice(home.length) : dir;
 };
 
-const escapeForShell = (value: string) => value.replace(/([ '"()&;|<>$`\\!*?[\]{}#])/g, "\\$1");
-
 const matches = (candidate: string, query: string): boolean => {
   if (query.length === 0) return true;
   const lower = candidate.toLowerCase();
@@ -55,13 +56,14 @@ const matches = (candidate: string, query: string): boolean => {
   );
 };
 
-const toSuggestion = (dir: string, description: string, priority: number): Suggestion => {
+const toSuggestion = (dir: string, description: string, priority: number, shell: Shell): Suggestion => {
   const shown = tildify(dir);
-  const insert = shown.startsWith("~") ? "~" + escapeForShell(shown.slice(1)) : escapeForShell(shown);
+  // cmd knows no ~, and Git Bash reads a backslash as an escape
+  const typed = shell === Shell.Cmd ? dir : process.platform === "win32" && shell === Shell.Bash ? shown.replaceAll("\\", "/") : shown;
   return {
     name: `${shown}/`,
     allNames: [`${shown}/`],
-    insertValue: `${insert}/`,
+    insertValue: escapePath(addPathSeparator(typed, shell), shell),
     description,
     icon: SuggestionIcons.Special,
     priority,
@@ -79,7 +81,13 @@ export const zoxideFolders = (now = Date.now()): string[] => {
   zoxideSource = "zoxide";
   if (process.env.THINT_NO_ZOXIDE !== "1") {
     try {
-      const out = execFileSync("zoxide", ["query", "--list", "--score"], { timeout: 800, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const out = execFileSync("zoxide", ["query", "--list", "--score"], {
+        timeout: 800,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        // the PATH of the shell: zoxide can be added to it further down in the startup file
+        env: commandEnv(),
+      });
       dirs = out
         .split("\n")
         .map((l) => l.trim().match(/^[\d.]+\s+(.+)$/)?.[1])
@@ -89,7 +97,7 @@ export const zoxideFolders = (now = Date.now()): string[] => {
       zoxideSource = "z";
       try {
         dirs = fs
-          .readFileSync(process.env._Z_DATA ?? path.join(os.homedir(), ".z"), "utf8")
+          .readFileSync(commandEnv()._Z_DATA ?? path.join(os.homedir(), ".z"), "utf8")
           .split("\n")
           .map((l) => l.split("|"))
           .filter((p) => p.length >= 3)
@@ -104,19 +112,19 @@ export const zoxideFolders = (now = Date.now()): string[] => {
   return dirs;
 };
 
-export const jumpSuggestions = (partial: string, cwd: string, alreadyShown: Suggestion[]): Suggestion[] => {
+export const jumpSuggestions = (partial: string, cwd: string, alreadyShown: Suggestion[], shell: Shell): Suggestion[] => {
   if (partial.includes("/") || partial.startsWith(".") || partial.startsWith("~")) return [];
   const query = partial.toLowerCase();
   const seen = new Set<string>([path.resolve(cwd)]);
   // folders already listed from the current directory stay where they are
-  for (const s of alreadyShown) seen.add(path.resolve(cwd, (s.insertValue ?? s.name).replace(/\/+$/, "")));
+  for (const s of alreadyShown) seen.add(path.resolve(cwd, s.name.replace(/\/+$/, "")));
 
   const out: Suggestion[] = [];
   for (const bookmark of readBookmarks()) {
     const dir = path.resolve(bookmark.path.replace(/^~(?=$|\/)/, os.homedir()));
     if (seen.has(dir) || !(matches(bookmark.name, query) || matches(path.basename(dir), query))) continue;
     seen.add(dir);
-    out.push(toSuggestion(dir, `bookmark "${bookmark.name}"`, 70));
+    out.push(toSuggestion(dir, `bookmark "${bookmark.name}"`, 70, shell));
   }
   for (const { value } of topValues("cd", 50).concat(topValues("pushd", 20))) {
     if (out.length >= maxJumps) break;
@@ -127,7 +135,7 @@ export const jumpSuggestions = (partial: string, cwd: string, alreadyShown: Sugg
       continue;
     }
     seen.add(value);
-    out.push(toSuggestion(value, "frequent folder", 65));
+    out.push(toSuggestion(value, "frequent folder", 65, shell));
   }
   // folders from zoxide or z, when you use one of them
   for (const dir of zoxideFolders()) {
@@ -139,7 +147,7 @@ export const jumpSuggestions = (partial: string, cwd: string, alreadyShown: Sugg
       continue;
     }
     seen.add(dir);
-    out.push(toSuggestion(dir, `from ${zoxideSource}`, 60));
+    out.push(toSuggestion(dir, `from ${zoxideSource}`, 60, shell));
   }
   return out.slice(0, maxJumps);
 };

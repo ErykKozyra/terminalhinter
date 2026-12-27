@@ -358,6 +358,20 @@ exports[`parseCommand completedOptionWithArg 1`] = `
       "priority": 45,
       "type": undefined,
     },
+    {
+      "allNames": [
+        "--actor",
+        "-a",
+      ],
+      "args": "<actor>",
+      "description": "User that triggered the event",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--actor",
+      "priority": 45,
+      "type": undefined,
+    },
   ],
 }
 `;

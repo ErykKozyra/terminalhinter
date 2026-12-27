@@ -27,6 +27,8 @@ export type SuggestionBlob = {
   argumentDescription?: string;
   activeToken?: CommandToken;
   isPathContext?: boolean;
+  // the word is a command already (sh, alias) while the entries only start with it: nothing is preselected
+  runsAsTyped?: boolean;
   rootCommand?: string;
   // "fix": fixes for the command that failed, shown on an empty line; "explain": what each word of the line does
   mode?: "fix" | "explain" | "fill";

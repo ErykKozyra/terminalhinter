@@ -286,6 +286,7 @@ test.each(seeds)(
 test("12 000 keys in one session do not grow the memory without bound", async () => {
   const start = process.memoryUsage().heapUsed;
   const result = await runSeed(424242, 12_000);
+  if (result.failures.length > 0) throw new Error(`${result.failures[0]}\nlast inputs: ${result.log.join(" ")}`);
   expect(result.failures).toEqual([]);
   expect(result.escapes).toBeGreaterThan(30);
   expect(result.withList).toBeGreaterThan(2000);

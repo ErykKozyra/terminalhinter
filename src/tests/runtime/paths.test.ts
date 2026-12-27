@@ -32,12 +32,12 @@ const names = async (cmd: string) => (await suggest(cmd))?.suggestions.map((s) =
     expect(await names("cd 'my dir/'")).toEqual(["sub folder", ".."]);
   });
 
-  test("accepting a folder with a space inserts it quoted", async () => {
+  test("accepting a folder with a space inserts it escaped", async () => {
     const blob = await suggest("cd my\\ dir/su");
     const folder = blob?.suggestions.find((s) => s.name === "sub folder");
     expect(folder).toBeDefined();
     const action = calculateReplacement(blob?.activeToken, folder!);
-    expect(action?.insertText).toBe('"my dir/sub folder/"');
+    expect(action?.insertText).toBe("my\\ dir/sub\\ folder/");
   });
 });
 

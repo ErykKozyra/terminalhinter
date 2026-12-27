@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { allResourcesPath } from "../../utils/constants.js";
+import { appendPrivateFile, writePrivateFile } from "../../utils/privateFile.js";
 import { ageWeight } from "../history.js";
 import { findUp, looksSecret, memo, relativeAge, run } from "./util.js";
 
@@ -48,8 +49,8 @@ export const rememberCommand = (command: string, cwd: string, now = Date.now()):
     fs.mkdirSync(path.dirname(file()), { recursive: true });
     if (list.length > maxLines) {
       entries = list.slice(-Math.floor(maxLines * 0.75));
-      fs.writeFileSync(file(), entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
-    } else fs.appendFileSync(file(), JSON.stringify(entry) + "\n");
+      writePrivateFile(file(), entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    } else appendPrivateFile(file(), JSON.stringify(entry) + "\n");
   } catch {
     /* an unwritable data folder only means no history */
   }

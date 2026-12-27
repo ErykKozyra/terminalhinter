@@ -176,10 +176,17 @@ const secretShapes = [
   /\bhtpasswd\b.*\s-[a-zA-Z]*b/,
   /\bbearer\s+[\w.~+/-]{8,}/i,
   /\b\w+:\/\/[^\s/:@]+:[^\s/@]+@/, // https://user:pass@host
-  /\s-u\s*['"]?[^\s:'"]+:\S+/, // curl -u admin:s3cr3t
+  /\s-u\s*['"]?(?!\d+:\d+\b)[^\s:'"$)]+:\S+/, // curl -u admin:s3cr3t, not docker run -u 1000:1000 or --user $(id -u):$(id -g)
+  /\s--user[\s=]['"]?(?!\d+:\d+\b)[^\s:'"$]+:\S+/, // curl --user admin:s3cr3t, not docker run --user 1000:1000
   /\b(mysql|mysqldump|mariadb)\b.*\s-p\S/, // mysql -pHunter2
   /\b(docker|podman|helm|npm|buildah|oras|skopeo)\b[^|;&]*?\slogin\b.*\s(-p|--password)[\s=]?\S/, // helm registry login -p x
   /\bsshpass\b.*\s-p\s*\S/,
+  /\b(un)?zip\b.*\s-P\s*\S/,
+  /\bssh-keygen\b.*\s-N\s*['"]?[^\s'"]/,
+  // aws configure set aws_secret_access_key x, git config github.token x
+  /\bconfig(ure)?\s+(set\s+)?(-\S+\s+)*[\w.:/-]*(secret|token|passw(or)?d|credential)[\w.:/-]*[\s=]+[^\s-]/i,
+  /\bconfigure\s+set\s+\S*access_key\S*\s+\S/i,
+  /\b(echo|printf)\b.*\|.*(--password-stdin|\bsudo\b.*\s-S\b|\bchpasswd\b)/, // echo hunter2 | sudo -S ...
 ];
 
 // a run of 32+ letters and digits that switches between capitals, small letters and digits as often as random text
@@ -201,7 +208,11 @@ export const looksSecret = (command: string): boolean =>
   secretShapes.some((shape) => shape.test(command)) ||
   knownTokens.test(command) ||
   // --token x, --password=x, and NAME_TOKEN=x / api_key=x (a whole word, so --tokenizer=gpt2 is not one)
-  /(--?(token|password|passwd|secret|api[-_]?key|auth)[= ]\S)|(\b[A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_KEY|CREDENTIALS?)(_[A-Z0-9]+)*=\S)/i.test(
+  /(--?(token|password|passwd|passphrase|secret|api[-_]?key|auth)[= ]\S)|(\b[A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_KEY|CREDENTIALS?)(_[A-Z0-9]+)*=\S)/i.test(
     command,
   ) ||
+  // --pass x and --db-pass=x, but not ansible's --ask-pass
+  /(?<!ask)(?<!become)-pass[= ][^\s-]/i.test(command) ||
+  // DB_PASS=x, MYSQL_PWD=x and pass=x; PWD= alone is the current folder
+  /(^|[^A-Za-z0-9_])([A-Za-z0-9_]*_)?pass(_\w+)?=[^\s&]|\w_pwd=\S/i.test(command) ||
   command.split(/[\s"'=:@]+/).some(randomLooking);

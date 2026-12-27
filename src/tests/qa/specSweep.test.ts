@@ -106,10 +106,10 @@ describe("found by the sweep", () => {
     expect(names).not.toContain("commit");
     expect((await runtime.getSuggestions("ls src/", cwd, "bash" as never))?.suggestions.map((s) => s.name)).toEqual(["index.ts"]);
   });
-  test("a generated value with a space goes in quoted", async () => {
+  test("a generated value with a space goes in as one word", async () => {
     const list = (await runtime.getSuggestions("qa-quote ", cwd, "bash" as never))?.suggestions ?? [];
     expect(list.map((s) => [s.name, s.insertValue])).toEqual([
-      ["two words", '"two words"'],
+      ["two words", "two\\ words"],
       ["one", undefined],
     ]);
   });

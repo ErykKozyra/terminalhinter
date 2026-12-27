@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { wcswidth } from "../utils/unicode.js";
+import { characterCount } from "../utils/unicode.js";
 import { Shell } from "../utils/shell.js";
 import { getShellWhitespaceEscapeChar } from "./utils.js";
 
 export type CommandToken = {
   token: string;
-  tokenLength: number;
+  tokenLength: number; // how many times Backspace takes to delete it, quotes and escapes included
   complete: boolean;
   isOption: boolean;
   isPersistent?: boolean;
@@ -18,6 +18,11 @@ export type CommandToken = {
 };
 
 const spaceRegex = /\s/;
+
+const isPowerShell = (shell: Shell) => shell === Shell.Pwsh || shell === Shell.Powershell;
+
+// how many times Backspace takes to delete a text; PowerShell and cmd delete an emoji in two steps, one for each half
+export const backspacesFor = (text: string, shell: Shell): number => (isPowerShell(shell) || shell === Shell.Cmd ? text.length : characterCount(text));
 
 // the part after the last |, ||, && or ; that is not inside quotes: `git commit -m "a && b" --am` stays one command
 const lastCommandOf = (command: string, shell: Shell): string => {
@@ -59,8 +64,8 @@ const unescapeSpaceTokens = (cmdTokens: CommandToken[], shell: Shell): CommandTo
   return cmdTokens.map((cmdToken) => {
     const { token, isQuoted } = cmdToken;
     // in POSIX shells any special character can be escaped: `my\ app\ \(v2\)` is the folder `my app (v2)`
-    if (!isQuoted && escapeChar === "\\" && /\\[ '"()&;|<>$`\\!*?[\]{}#~=,]/.test(token)) {
-      return { ...cmdToken, token: token.replace(/\\([ '"()&;|<>$`\\!*?[\]{}#~=,])/g, "$1") };
+    if (!isQuoted && escapeChar === "\\" && /\\[\s'"()&;|<>$`\\!*?[\]{}#~=,]/.test(token)) {
+      return { ...cmdToken, token: token.replace(/\\([\s'"()&;|<>$`\\!*?[\]{}#~=,])/g, "$1") };
     }
     if (!isQuoted && token.includes(`${escapeChar} `)) {
       return { ...cmdToken, token: token.replaceAll(`${escapeChar} `, " ") };
@@ -76,8 +81,9 @@ const unwrapQuotedTokens = (cmdTokens: CommandToken[], shell: Shell): CommandTok
     const { token, isQuoteContinued } = cmdToken;
     if (isQuoteContinued) {
       const quoteChar = token[0];
-      const unquotedToken = token.replaceAll(`${escapeChar}${quoteChar}`, "\u001B").replaceAll(quoteChar, "").replaceAll("\u001B", quoteChar);
-      return { ...cmdToken, token: unquotedToken };
+      const literal = isPowerShell(shell) && quoteChar === "'" ? "''" : `${escapeChar}${quoteChar}`;
+      const unquotedToken = quoteChar + token.slice(1).replaceAll(literal, "\u001B");
+      return { ...cmdToken, token: unquotedToken.replaceAll(quoteChar, "").replaceAll("\u001B", quoteChar) };
     }
     return cmdToken;
   });
@@ -86,6 +92,11 @@ const unwrapQuotedTokens = (cmdTokens: CommandToken[], shell: Shell): CommandTok
 const lex = (command: string, shell: Shell): CommandToken[] => {
   const tokens: CommandToken[] = [];
   const escapeChar = getShellWhitespaceEscapeChar(shell);
+  const lengthOf = (text: string) => backspacesFor(text, shell);
+  // 'it''s' is one word in PowerShell, it's
+  const doubledQuotes = isPowerShell(shell);
+  const quotedText = (text: string) => (doubledQuotes && readingQuoteChar === "'" ? text.replaceAll("''", "'") : text);
+  let secondOfTwo = false;
   let [readingQuotedString, readingQuoteContinuedString, readingFlag, readingCmd] = [false, false, false, false];
   let readingIdx = 0;
   let readingQuoteChar = "";
@@ -94,6 +105,14 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
   for (const char of command) {
     const idx = offset;
     offset += char.length;
+    if (secondOfTwo) {
+      secondOfTwo = false;
+      continue;
+    }
+    if (doubledQuotes && readingQuotedString && char === "'" && readingQuoteChar === "'" && command[offset] === "'") {
+      secondOfTwo = true;
+      continue;
+    }
     const reading = readingQuotedString || readingQuoteContinuedString || readingFlag || readingCmd;
     if (!reading && (char === `'` || char === `"` || char == "`")) {
       [readingQuotedString, readingIdx, readingQuoteChar] = [true, idx, char];
@@ -113,8 +132,8 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
       readingQuotedString = false;
       const complete = offset < command.length && spaceRegex.test(command[offset]);
       tokens.push({
-        token: command.slice(readingIdx + 1, idx),
-        tokenLength: wcswidth(command.slice(readingIdx + 1, idx)) + 2, // +2 for both quotes
+        token: quotedText(command.slice(readingIdx + 1, idx)),
+        tokenLength: lengthOf(command.slice(readingIdx + 1, idx)) + 2, // +2 for both quotes
         complete,
         isOption: false,
         isQuoted: true,
@@ -123,7 +142,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
       readingQuoteContinuedString = false;
       tokens.push({
         token: command.slice(readingIdx, idx),
-        tokenLength: wcswidth(command.slice(readingIdx, idx)),
+        tokenLength: lengthOf(command.slice(readingIdx, idx)),
         complete: true,
         isOption: false,
         isQuoted: true,
@@ -133,7 +152,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
       readingFlag = false;
       tokens.push({
         token: command.slice(readingIdx, idx),
-        tokenLength: wcswidth(command.slice(readingIdx, idx)),
+        tokenLength: lengthOf(command.slice(readingIdx, idx)),
         complete: true,
         isOption: true,
       });
@@ -141,7 +160,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
       readingCmd = false;
       tokens.push({
         token: command.slice(readingIdx, idx),
-        tokenLength: wcswidth(command.slice(readingIdx, idx)),
+        tokenLength: lengthOf(command.slice(readingIdx, idx)),
         complete: true,
         isOption: false,
       });
@@ -152,8 +171,8 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
   if (reading) {
     if (readingQuotedString) {
       tokens.push({
-        token: command.slice(readingIdx + 1),
-        tokenLength: wcswidth(command.slice(readingIdx + 1)) + 1, // +1 for the leading quote
+        token: quotedText(command.slice(readingIdx + 1)),
+        tokenLength: lengthOf(command.slice(readingIdx + 1)) + 1, // +1 for the leading quote
         complete: false,
         isOption: false,
         isQuoted: true,
@@ -161,7 +180,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
     } else if (readingQuoteContinuedString) {
       tokens.push({
         token: command.slice(readingIdx),
-        tokenLength: wcswidth(command.slice(readingIdx)),
+        tokenLength: lengthOf(command.slice(readingIdx)),
         complete: false,
         isOption: false,
         isQuoted: true,
@@ -170,7 +189,7 @@ const lex = (command: string, shell: Shell): CommandToken[] => {
     } else {
       tokens.push({
         token: command.slice(readingIdx),
-        tokenLength: wcswidth(command.slice(readingIdx)),
+        tokenLength: lengthOf(command.slice(readingIdx)),
         complete: false,
         isOption: readingFlag,
       });

@@ -9,8 +9,8 @@ import { Shell } from "../utils/shell.js";
 import log from "../utils/log.js";
 import { getConfig } from "../utils/config.js";
 import { activeTheme, Theme } from "./theme.js";
-import { calculateReplacement, applyReplacement } from "../runtime/replacement.js";
-import { getCommandCacheKey } from "../runtime/parser.js";
+import { calculateReplacement, applyReplacement, isTypedInFull } from "../runtime/replacement.js";
+import { backspacesFor, getCommandCacheKey } from "../runtime/parser.js";
 import { initializeRuntime } from "../runtime/initialize.js";
 import { hasCustomOrder } from "../runtime/order.js";
 import { Field, fillSnippet, snippetFields } from "../runtime/extras/snippets.js";
@@ -71,13 +71,18 @@ type KeyPress = {
 };
 
 // An entry without a text name (a broken spec or generator) would throw while the list is drawn, inside the code that
-// passes the shell's output to the screen; it is left out instead.
-const usable = (blob: SuggestionBlob | undefined): SuggestionBlob | undefined =>
-  blob == null || !Array.isArray(blob.suggestions)
-    ? undefined
-    : blob.suggestions.every((s) => s != null && typeof s.name === "string")
-    ? blob
-    : { ...blob, suggestions: blob.suggestions.filter((s) => s != null && typeof s.name === "string") };
+// passes the shell's output to the screen; it is left out instead. So is a name with a line break or another control
+// character in it (a file called "notes<line break>rm -rf ~"): put on the line, the break would run it.
+// eslint-disable-next-line no-control-regex
+const controlCharacter = /[\u0000-\u001f\u007f-\u009f]/;
+const isUsable = (s: Suggestion | undefined): boolean =>
+  s != null && typeof s.name === "string" && !controlCharacter.test(s.name) && !(typeof s.insertValue === "string" && controlCharacter.test(s.insertValue));
+const usable = (blob: SuggestionBlob | undefined): SuggestionBlob | undefined => {
+  if (blob == null || !Array.isArray(blob.suggestions)) return undefined;
+  if (blob.suggestions.every(isUsable)) return blob;
+  const suggestions = blob.suggestions.filter(isUsable);
+  return suggestions.length === 0 ? undefined : { ...blob, suggestions };
+};
 
 export class SuggestionManager {
   #term: ISTerm;
@@ -290,7 +295,7 @@ export class SuggestionManager {
     // a lone "-" means "previous" (git checkout -, git switch -, cd -), so nothing is preselected and Enter runs it
     const typing = token != null && !token.complete && token.token.length > 0 && token.token !== "-";
     if (this.#suggestBlob?.isPathContext) return 0;
-    if (!typing) return -1;
+    if (!typing || this.#suggestBlob?.runsAsTyped) return -1;
     // Only an entry that starts with what you typed is preselected. One found by letters in order (`one` in
     // $OPENBLAS_NUM_THREADS) stays unselected, so Enter runs the line as you typed it; Tab still takes it.
     const top = this.#suggestBlob?.suggestions[0];
@@ -463,7 +468,8 @@ export class SuggestionManager {
     }
     if (mode === "fill" && this.#fill != null) {
       const current = this.#fill.fields[this.#fill.index];
-      const preview = fillSnippet(this.#fill.command, { ...this.#fill.values, [current?.name ?? ""]: this.#fill.buffer || current?.default || "…" });
+      const values = { ...this.#fill.values, [current?.name ?? ""]: this.#fill.buffer || current?.default || "…" };
+      const preview = fillSnippet(this.#fill.command, values, this.#shell);
       return [...wrapText(preview, width, 2), "tab next field · enter when done · esc cancels"];
     }
     if (active == null) return argumentDescription ? [argumentDescription] : [];
@@ -627,6 +633,18 @@ export class SuggestionManager {
   // text reached the shell without going through update (a paste), so the list on screen no longer belongs to the line
   noteInput(): void {
     this.#inputVersion += 1;
+  }
+
+  // the form of a snippet is open, so what is typed or pasted belongs to its field
+  isFillingSnippet(): boolean {
+    return this.#fill != null;
+  }
+
+  pasteIntoField(text: string): void {
+    if (this.#fill == null) return;
+    // a field is one line, and the end of the line copied along with a word is no part of it
+    this.#fill.buffer += text.replace(/^[\r\n]+|[\r\n]+$/g, "").replace(/[\r\n\t]+/g, " ");
+    this._showFill();
   }
 
   update(keyPress: KeyPress, allowBindings = true): boolean {
@@ -824,7 +842,7 @@ export class SuggestionManager {
     const replaceLength = token != null && !token.complete ? token.tokenLength : 0;
     const fields = snippetFields(command);
     if (fields.length === 0) {
-      this.#term.write("\u007F".repeat(replaceLength) + fillSnippet(command, {}));
+      this.#term.write("\u007F".repeat(replaceLength) + fillSnippet(command, {}, this.#shell));
       return true;
     }
     this.#fill = { command, fields, index: 0, values: {}, buffer: "", replaceLength };
@@ -878,7 +896,7 @@ export class SuggestionManager {
       this.#fill = undefined;
       this.#suggestBlob = undefined;
       this.#hideSuggestions = true;
-      this.#term.write("\u007F".repeat(fill.replaceLength) + fillSnippet(fill.command, fill.values));
+      this.#term.write("\u007F".repeat(fill.replaceLength) + fillSnippet(fill.command, fill.values, this.#shell));
       return true;
     }
     if (name == "up" && fill.index > 0) {
@@ -965,7 +983,7 @@ export class SuggestionManager {
     }
     this.#walk.pop();
     this.#reselect = last.name;
-    this.#term.write("\u007F".repeat([...commandText.slice(last.before.length)].length));
+    this.#term.write("\u007F".repeat(backspacesFor(commandText.slice(last.before.length), this.#shell)));
     return true;
   }
 
@@ -973,7 +991,9 @@ export class SuggestionManager {
     const suggestion = this.#activeSuggestionIdx >= 0 ? items.at(this.#activeSuggestionIdx) : undefined;
     // `pnpm i` typed in full is already a command (i is install's short name), so Enter runs it as typed
     const token = this.#suggestBlob?.activeToken;
-    const typedShortName = token != null && !token.complete && !token.isPath && suggestion?.allNames.includes(token.token) === true;
+    // (a snippet called like that is no command, so it starts)
+    const typedShortName =
+      token != null && !token.complete && !token.isPath && suggestion?.kind !== "snippet" && suggestion?.allNames.includes(token.token) === true;
     // an option that must be given a value (`kubectl get pods -n`, `git commit -m`) does nothing on its own: Enter
     // puts the space after it and the list moves on to its values, instead of running a line that can only fail
     const needsValue = (suggestion?.type === "option" || token?.isOption === true) && suggestion?.args?.startsWith("<") === true;
@@ -1021,6 +1041,8 @@ export class SuggestionManager {
   private _recordExecution() {
     const { commandText, hasOutput } = this.#term.getCommandState();
     if (!commandText || hasOutput) return;
+    // a space in front is how people keep a line out of the history of their shell, so it stays out of this one too
+    if (/^\s/.test(commandText)) return;
     const cwd = this.#term.cwd;
     this.#pendingCommand = { command: commandText.trim(), cwd, failureId: this.#term.getLastFailure?.()?.id };
     void this._getRuntime()
@@ -1031,10 +1053,10 @@ export class SuggestionManager {
   private _accept(suggestion: Suggestion | undefined): boolean {
     if (suggestion == null || suggestion.execute || suggestion.kind === "explain") return false;
     if (suggestion.snippet != null) return this._startSnippet(suggestion.snippet);
-    const action = calculateReplacement(this.#suggestBlob?.activeToken, suggestion);
-    if (action == null) return false;
     const token = this.#suggestBlob?.activeToken;
-    if (token != null && action.backspaceCount === token.tokenLength && action.insertText.trimEnd() === token.token) return false; // already typed in full, so Enter runs it
+    const action = calculateReplacement(token, suggestion, this.#shell);
+    if (action == null) return false;
+    if (isTypedInFull(token, action, this.#shell)) return false; // so Enter runs it
     this.#term.write(applyReplacement(action));
     return true;
   }

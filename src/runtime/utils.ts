@@ -47,32 +47,6 @@ type QuoteChar = `"` | `'` | "`";
 
 const isQuoted = (value: string | undefined, quoteChar: QuoteChar): boolean => (value?.startsWith(quoteChar) && value?.endsWith(quoteChar)) ?? false;
 
-const quoteString = (value: string, quoteChar: QuoteChar): string => {
-  if (isQuoted(value, quoteChar)) return value;
-  const escapedValue = value.replaceAll(`\\${quoteChar}`, quoteChar).replaceAll(quoteChar, `\\${quoteChar}`);
-  return `${quoteChar}${escapedValue}${quoteChar}`;
-};
-
-const needsQuoted = (value: string, quoteChar: QuoteChar): boolean => isQuoted(value, quoteChar) || value.includes(" ");
-
-const getShellQuoteChar = (shell: Shell): QuoteChar => {
-  switch (shell) {
-    case Shell.Zsh:
-    case Shell.Bash:
-    case Shell.Fish:
-      return `"`;
-    case Shell.Xonsh:
-      return `'`;
-    case Shell.Nushell:
-      return "`";
-    case Shell.Pwsh:
-    case Shell.Powershell:
-      return `'`;
-    case Shell.Cmd:
-      return `"`;
-  }
-};
-
 export const getShellWhitespaceEscapeChar = (shell: Shell): string => {
   switch (shell) {
     case Shell.Zsh:
@@ -89,8 +63,67 @@ export const getShellWhitespaceEscapeChar = (shell: Shell): string => {
   }
 };
 
-export const escapePath = (value: string | undefined, shell: Shell): string | undefined =>
-  value != null && needsQuoted(value, getShellQuoteChar(shell)) ? quoteString(value, getShellQuoteChar(shell)) : value;
+const envValue = (name: string): string | undefined => {
+  const env = commandEnv();
+  if (process.platform !== "win32") return env[name];
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key == null ? undefined : env[key];
+};
+
+// The start of a path that the shell puts a folder in for: ~, or a variable that is set ($HOME/, ${HOME}/, in
+// PowerShell $env:HOME/, in cmd %USERPROFILE%\). It has to reach the shell as typed: in quotes ~ is a folder called ~.
+export const folderAtStart = (value: string, shell: Shell): { text: string; folder: string } | undefined => {
+  const text = value.match(/^[^\\/]+(?=[\\/]|$)/)?.[0];
+  if (text == null) return;
+  if (text === "~") return { text, folder: homedir() };
+  if (shell === Shell.Nushell) return;
+  const powershell = shell === Shell.Pwsh || shell === Shell.Powershell;
+  if (powershell && /^\$home$/i.test(text)) return { text, folder: homedir() };
+  const pattern = powershell ? /^\$env:(\w+)$/i : shell === Shell.Cmd ? /^%(\w+)%$/ : /^\$(?:(\w+)|\{(\w+)\})$/;
+  const match = text.match(pattern);
+  const folder = envValue(match?.[1] ?? match?.[2] ?? "");
+  return folder ? { text, folder } : undefined;
+};
+
+// A name the way it has to be typed for the shell to read it as one word, whatever is in it: a space, an apostrophe,
+// the ( ) and [ ] of Next.js folders, a $( ) somebody put in the name of a branch.
+export const escapePath = (value: string | undefined, shell: Shell): string | undefined => {
+  if (value == null) return value;
+  const start = folderAtStart(value, shell)?.text ?? "";
+  const rest = value.slice(start.length);
+  switch (shell) {
+    case Shell.Zsh:
+    case Shell.Bash:
+    case Shell.Fish:
+      // # and ~ mean something only as the first character
+      return start + rest.replace(start === "" ? /^[#~]|[\s'"()&;|<>$`\\!*?[\]{}]/g : /[\s'"()&;|<>$`\\!*?[\]{}]/g, "\\$&");
+    case Shell.Pwsh:
+    case Shell.Powershell:
+      // it takes the curly quotes for quotes too
+      if (!/[\s'"‘’‚‛“”„()&;|<>$`{},]|^[@#]/.test(rest)) return value;
+      return start.startsWith("$") ? `"${start}${rest.replace(/[$`"“”„]/g, "`$&")}"` : `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
+    case Shell.Cmd:
+      return /[\s&|<>^(),;=]/.test(value) && !isQuoted(value, `"`) ? `"${value}"` : value;
+    case Shell.Xonsh:
+      return /[\s'"()&;|<>$`\\!*?[\]{}#]/.test(value) ? `'${value.replace(/[\\']/g, "\\$&")}'` : value;
+    case Shell.Nushell:
+      return /[\s'"()&;|<>$!*?[\]{}#]/.test(value) ? `\`${value}\`` : value;
+  }
+};
+
+// Values from the specs' generators (branches, processes, images) go in as they are, except when the shell would cut
+// them into words, wait for the other quote or run a part of them. A value like $HOME or *.ts is meant for the shell.
+export const escapeValue = (value: string, shell: Shell): string => {
+  // the spec put the quotes there itself
+  if (isQuoted(value, `"`) || isQuoted(value, `'`)) return value;
+  const powershell = shell === Shell.Pwsh || shell === Shell.Powershell;
+  const lone = (quote: string) => value.split(quote).length % 2 === 0;
+  const special = powershell ? /[\s()&;|<>`{},]|^@/ : /[\s()&;|<>`]/;
+  return special.test(value) || lone(`'`) || lone(`"`) ? escapePath(value, shell) ?? value : value;
+};
+
+// what timeout(1) gives for a command it stopped
+const timedOutStatus = 124;
 
 export const buildExecuteShellCommand =
   (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction =>
@@ -105,7 +138,10 @@ export const buildExecuteShellCommand =
     // under a shell the command and its arguments are one line: Node joins them with spaces itself, and since Node 24
     // it warns about getting them apart, a warning that lands on the terminal
     const line = executionShell != null ? [command, ...escapedArgs].join(" ") : command;
-    const options = { cwd, env: { ...commandEnv(), ...env, ISTERM: "1" }, shell: executionShell, signal, detached };
+    // An interactive shell started here (for the alias list) is not one more tab: ISTERM alone keeps terminalhinter out
+    // of it, and without the number of the window it leaves the session files of Terminal.app alone
+    const quiet = { ISTERM: "1", ISTERM_TTY: undefined, TERM_SESSION_ID: undefined };
+    const options = { cwd, env: { ...commandEnv(), ...env, ...quiet }, shell: executionShell, signal, detached };
     const child = executionShell != null ? spawn(line, options) : spawn(command, escapedArgs, options);
     let stdout = "";
     let stderr = "";
@@ -143,14 +179,12 @@ export const buildExecuteShellCommand =
       const killTimeout = setTimeout(() => {
         log.debug({ msg: "shell command timed out", command, args, timeout });
         stop();
-        finish(0);
+        finish(timedOutStatus);
       }, timeout);
       signal?.addEventListener("abort", onAbort, { once: true });
       child.on("close", (code) => finish(code ?? 0));
     });
   };
-
-const isHomedir = (path: string) => path.startsWith("~");
 
 // Git Bash writes paths its own way: /c/Users is C:\Users, /tmp is the user's TEMP and the rest of / is the Git
 // folder (/usr, /etc, /mingw64)
@@ -190,7 +224,19 @@ export const resolveCwd = async (
   const tokenComplete = endsWithSep;
   const trimmedToken = endsWithSep ? pathToken : path.dirname(pathToken);
   const token = process.platform === "win32" && shell === Shell.Bash && trimmedToken.startsWith("/") ? await fromGitBash(trimmedToken) : trimmedToken;
-  const resolvedCwd = path.isAbsolute(token) ? token : isHomedir(token) ? token.replace("~", homedir()) : path.join(cwd, token);
+  const start = folderAtStart(token, shell);
+  // $NOPE/: nobody knows what is in there, least of all the current folder
+  if (start == null && /^\$[\w{:]/.test(token)) {
+    const literal = path.join(cwd, token);
+    if (
+      !(await fsAsync.access(literal).then(
+        () => true,
+        () => false,
+      ))
+    )
+      return { cwd, pathy: false, complete: false };
+  }
+  const resolvedCwd = path.isAbsolute(token) ? token : start != null ? path.join(start.folder, token.slice(start.text.length)) : path.join(cwd, token);
   try {
     signal?.throwIfAborted();
     await fsAsync.access(resolvedCwd, fsAsync.constants.R_OK);

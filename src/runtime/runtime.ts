@@ -33,6 +33,7 @@ import { describeRecent, recentCommands, rememberCommand } from "./extras/recent
 import { loadSnippets, previewSnippet } from "./extras/snippets.js";
 import { findFixes, Failure, UnknownWord } from "./extras/fixes.js";
 import { looksSecret, pathCommands, run as runProgram } from "./extras/util.js";
+import { isCommand } from "./extras/builtins.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- recursive type, setting as any
 const specSet: any = {};
@@ -201,10 +202,13 @@ export const getSuggestions = async (cmd: string, cwd: string, shell: Shell, sig
       return;
     }
     if (rootToken != null && !rootToken.complete) {
-      return runCommand(rootToken, cwd);
+      return runCommand(rootToken, cwd, shell);
     }
 
     activeCmd = aliasExpand(activeCmd);
+    // tar xzf is tar -xzf
+    if (activeCmd[0]?.token === "tar" && activeCmd[1]?.complete && /^[A-Za-z]{2,}$/.test(activeCmd[1].token))
+      activeCmd[1] = { ...activeCmd[1], token: `-${activeCmd[1].token}`, isOption: true };
 
     signal?.throwIfAborted();
     const spec = await loadSpec(activeCmd, signal);
@@ -226,7 +230,7 @@ export const getSuggestions = async (cmd: string, cwd: string, shell: Shell, sig
     const typingFirstArg = activeCmd.length === 1 || (activeCmd.length === 2 && lastCommand?.complete === false);
     if (jumpCommands.has(root) && typingFirstArg) {
       const partial = lastCommand?.complete === false && activeCmd.length === 2 ? lastCommand.token : "";
-      const jumps = jumpSuggestions(partial, cwd, result?.suggestions ?? []);
+      const jumps = jumpSuggestions(partial, cwd, result?.suggestions ?? [], shell);
       if (jumps.length > 0) result = { ...result, suggestions: [...(result?.suggestions ?? []), ...jumps] };
     }
     if (result == null) return;
@@ -362,6 +366,21 @@ const getOption = (activeToken: CommandToken, options: Fig.Option[]): Fig.Option
   return options.find((o) => (typeof o.name === "string" ? o.name === activeToken.token : o.name.includes(activeToken.token)));
 };
 
+// -xzf is -x -z -f: the last letter can take the next word as its value
+const lastOfBundle = (token: CommandToken, options: Fig.Option[]): Fig.Option | undefined =>
+  /^-[A-Za-z]{2,}$/.test(token.token) ? getOption({ ...token, token: `-${token.token.at(-1)}` }, options) : undefined;
+
+// tar -x, gpg --encrypt, cmake --build: what to do is an option there, and the spec has it as a subcommand. In tar -xzf
+// the letters after the first are options of that one.
+const subcommandInOption = async (token: CommandToken, parent: Fig.Subcommand, signal?: AbortSignal) => {
+  const hasMore = (s: Fig.Subcommand | undefined) => s != null && (s.args != null || (s.options?.length ?? 0) > 0 || (s.subcommands?.length ?? 0) > 0);
+  const whole = await genSubcommand(token.token, parent, signal);
+  if (whole != null) return hasMore(whole) ? { next: whole, rest: [] } : undefined;
+  if (!/^-[A-Za-z]{2,}$/.test(token.token)) return;
+  const first = await genSubcommand(token.token.slice(0, 2), parent, signal);
+  return first != null && hasMore(first) ? { next: first, rest: [{ ...token, token: `-${token.token.slice(2)}` }] } : undefined;
+};
+
 const getPersistentTokens = (tokens: CommandToken[]): CommandToken[] => {
   return tokens.filter((t) => t.isPersistent === true);
 };
@@ -443,7 +462,19 @@ const runArg = async (
       if (option != null) {
         return runOption(tokens, allTokens, option, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
       }
-      return;
+      return runArg(
+        tokens.slice(1),
+        allTokens,
+        args,
+        subcommand,
+        cwd,
+        shell,
+        persistentOptions,
+        acceptedTokens.concat(activeToken),
+        fromOption,
+        fromVariadic,
+        signal,
+      );
     }
 
     const nextSubcommand = await genSubcommand(activeToken.token, subcommand, signal);
@@ -519,7 +550,35 @@ const runSubcommand = async (
     if (option != null) {
       return runOption(tokens, allTokens, option, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
     }
-    return;
+    const mode = await subcommandInOption(activeToken, subcommand, signal);
+    if (mode != null) {
+      return runSubcommand(
+        [...mode.rest, ...tokens.slice(1)],
+        allTokens,
+        mode.next,
+        cwd,
+        shell,
+        getPersistentOptions(persistentOptions, subcommand.options),
+        getPersistentTokens(acceptedTokens.concat(activeToken)),
+        undefined,
+        undefined,
+        signal,
+      );
+    }
+    const last = lastOfBundle(activeToken, allOptions);
+    if (last?.args != null) return runOption(tokens, allTokens, last, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
+    return runSubcommand(
+      tokens.slice(1),
+      allTokens,
+      subcommand,
+      cwd,
+      shell,
+      persistentOptions,
+      acceptedTokens.concat(activeToken),
+      argsDepleted,
+      argsUsed,
+      signal,
+    );
   }
 
   const nextSubcommand = await genSubcommand(activeToken.token, subcommand, signal);
@@ -562,7 +621,7 @@ const markRisks = (tokens: CommandToken[], suggestions: Suggestion[]) => {
   }
 };
 
-const runCommand = async (token: CommandToken, cwd: string): Promise<SuggestionBlob | undefined> => {
+const runCommand = async (token: CommandToken, cwd: string, shell: Shell): Promise<SuggestionBlob | undefined> => {
   const specs = prefixMatches(specNames, token.token);
   const aliases = prefixMatches(getAliasNames(), token.token);
   // whole commands you ran in this folder that start with what you typed, right after the best command name
@@ -617,7 +676,13 @@ const runCommand = async (token: CommandToken, cwd: string): Promise<SuggestionB
         }) as Suggestion,
     ),
   ];
+  // The name typed in full comes first, before an alias or a program that starts with it: `ls` and Enter ran nothing
+  // but wrote `lsa`, an alias of oh-my-zsh. A command that has no entry of its own (sh, alias) runs as typed too.
+  const typed = names.findIndex((n) => n.name === token.token);
+  if (typed > 0) names.unshift(...names.splice(typed, 1));
+  const runsAsTyped = typed === -1 && names.length + recent.length + snippets.length > 0 && (await isCommand(token.token, shell));
   return {
+    ...(runsAsTyped ? { runsAsTyped } : {}),
     // history right after the command it starts with (`git` then your git lines), or first when no name matches it
     suggestions: (() => {
       const first = recent[0]?.name.split(/\s+/)[0];

@@ -217,7 +217,15 @@ export const augmentSpec = <T extends Fig.Spec | undefined>(command: string, spe
     const ensureFilter = (node: SpecNode | undefined) => {
       if (node != null && !(node.options ?? []).some((o) => namesOf(o).includes("--filter"))) node.options = [...(node.options ?? []), filterOption()];
     };
-    if (command === "pnpm") ensureFilter(root);
+    if (command === "pnpm") {
+      ensureFilter(root);
+      // pnpm -r build: it goes with every subcommand and script, the spec has it only as another name of `recursive`
+      const recursive = root.subcommands?.find((s) => namesOf(s).includes("-r"));
+      if (recursive != null) {
+        recursive.name = namesOf(recursive).filter((n) => n !== "-r");
+        root.options = [...(root.options ?? []), { name: ["-r", "--recursive"], description: "Run in every package of the workspace" } as SpecNode];
+      }
+    }
     if (command === "turbo") {
       ensureFilter(root);
       ensureFilter(root.subcommands?.find((s) => namesOf(s).includes("run")));
@@ -384,6 +392,12 @@ const augmentMore = (command: string, root: SpecNode) => {
   }
   if (command === "deno") prepend(subOf(root, "task"), denoTaskGenerator, "task");
   if (command === "just") prepend(root, justGenerator, "recipe");
+  if (command === "tar") {
+    // the archive after -f is a file, which the spec does not say
+    walk(root, (node, kind) => {
+      if (kind === "option" && namesOf(node).includes("-f")) node.args = { name: "ARCHIVE", template: "filepaths" };
+    });
+  }
   if (command === "task") prepend(root, taskGenerator, "task");
   if (command === "mise") {
     for (const node of [subOf(root, "run"), subOf(root, "r"), subOf(root, "tasks", "run")]) prepend(node, miseGenerator, "task");

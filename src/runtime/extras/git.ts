@@ -41,7 +41,7 @@ export const worktreeGenerator: Fig.Generator = {
         // the path as short as it can be written: relative when it is close by, with ~ otherwise
         const relative = path.relative(context.currentWorkingDirectory, dir);
         const shown = relative && !relative.startsWith("../../") && relative.length < tildify(dir).length ? relative : tildify(dir);
-        trees.push({ name: shown, insertValue: `${shown.replace(/ /g, "\\ ")} `, description: `${branch}${locked}`, priority: 80 });
+        trees.push({ name: shown, description: `${branch}${locked}`, priority: 80 });
       }
       // the first one is the main working tree, which cannot be removed
       return trees.slice(1);

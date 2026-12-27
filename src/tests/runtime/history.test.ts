@@ -48,6 +48,19 @@ test("each argument is remembered under the words before it", () => {
   expect(frecency("git", "checkout")).toBeGreaterThan(0);
 });
 
+test("a word that is also a folder counts as the word too", () => {
+  recordCommand(tokens("npm run alpha"), dir);
+  expect(frecency("npm run", "alpha")).toBeGreaterThan(0);
+  expect(frecency("npm run", path.join(dir, "alpha"))).toBeGreaterThan(0);
+  recordCommand(tokens("cd ./beta/"), dir);
+  expect(frecency("cd", "./beta/")).toBe(0);
+});
+
+(process.platform === "win32" ? test.skip : test)("the file is closed to others", () => {
+  recordCommand(tokens("git checkout main"), dir);
+  expect(fs.statSync(process.env.THINT_HISTORY_FILE!).mode & 0o077).toBe(0);
+});
+
 test("cd offers the folder you use most first, even right after the space", async () => {
   recordCommand(tokens("cd gamma"), dir);
   const suggestions = await getSuggestions("cd ", dir, Shell.Bash);

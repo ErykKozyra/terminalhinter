@@ -52,6 +52,17 @@ test("the order survives a restart and can be forgotten", async () => {
   expect(orderRank("git checkout", "main")).toBeUndefined();
 });
 
+test("an order set or forgotten in another tab counts here at once", async () => {
+  reorderSuggestions("git checkout ", Shell.Zsh, ["main"]);
+  fs.writeFileSync(process.env.THINT_ORDER_FILE!, JSON.stringify({ "git checkout": ["develop", "main"], pnpm: ["dev"] }));
+  expect(orderRank("git checkout", "main")).toBe(1);
+  // the next move in this tab keeps what the other one wrote
+  reorderSuggestions("npm ", Shell.Zsh, ["test"]);
+  expect(listOrders()).toEqual({ "git checkout": ["develop", "main"], pnpm: ["dev"], npm: ["test"] });
+  fs.rmSync(process.env.THINT_ORDER_FILE!);
+  expect(listOrders()).toEqual({});
+});
+
 test("what you use often beats the priority the spec gives", async () => {
   for (let i = 0; i < 3; i++) recordCommand(parseCommand("pnpm install ", Shell.Zsh), root);
   expect((await names("pnpm "))[0]).toBe("install");

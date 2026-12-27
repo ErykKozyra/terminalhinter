@@ -85,8 +85,9 @@ goes to the next one, and the finished command lands on the line. Nothing runs u
   (`thint order list`, `thint order reset`).
 - `~/.config/terminalhinter/specs/` holds your own suggestions (`thint specs new`).
 - `~/.local/share/terminalhinter/commands.jsonl` is the whole commands you ran, with the folder, for the history
-  entries in the list. Lines that look like they hold a token or password are never written. With Atuin installed,
-  its history is read too (read-only).
+  entries in the list. Lines that look like they hold a token or password are never written, and neither are lines
+  that start with a space. Like your shell history, it can be read only by you. With Atuin installed, its history is
+  read too (read-only).
 - `~/.local/share/terminalhinter/update.json` is when thint last asked npm for the newest version, and what it
   said. It is the same plain request for the version number that `npm view` makes, with nothing about you in it.
   It also keeps the date of your first tab, so a one-time note asking for a star on GitHub shows three days later

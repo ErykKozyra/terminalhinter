@@ -86,6 +86,11 @@ const posix: Row[] = [
 const windows: Row[] = [
   [Shell.Pwsh, "cd my` app", ["cd", "my app…"]],
   [Shell.Pwsh, 'Get-ChildItem -Path "C:\\Program Files" ', ["Get-ChildItem", "opt:-Path", "C:\\Program Files"]],
+  // a doubled quote inside single ones is the quote itself
+  [Shell.Pwsh, "cd 'it''s here/'", ["cd", "it's here/…"]],
+  [Shell.Pwsh, "cd 'it''s he", ["cd", "it's he…"]],
+  [Shell.Pwsh, "cd 'it''s here/'sub ", ["cd", "it's here/sub"]],
+  [Shell.Pwsh, "cd '' ", ["cd", ""]],
   [Shell.Pwsh, "cd C:\\Users\\eryk\\", ["cd", "C:\\Users\\eryk\\…"]],
   [Shell.Pwsh, "git status; git ", ["git"]],
   [Shell.Pwsh, "Get-Process | Stop-Process -Name ", ["Stop-Process", "opt:-Name"]],
@@ -100,18 +105,22 @@ describe("parsing a line", () => {
   });
 });
 
-// how wide the token is on screen decides where the list opens
-const widths: [string, number][] = [
+// How many times Backspace deletes the word before an entry replaces it. Counted in cells of the screen, 日本 was 4 and
+// the space and the d of cd went with it.
+const lengths: [string, number, number?][] = [
   ["cd żółw", 4],
-  ["cd 日本", 4],
+  ["cd cafe\u0301", 4, 5], // an accent of its own goes with its letter, except in PowerShell
+  ["cd 日本", 2],
   ["cd ab", 2],
   ['cd "a b"', 5],
   ['cd "a b', 4],
-  ["echo 🎉", 2],
+  ["cd a\\ b", 4],
+  ["echo 🎉", 1, 2],
 ];
 
-describe("token widths", () => {
-  test.each(widths)("%s", (line, width) => {
-    expect(parseCommand(line, Shell.Bash).at(-1)?.tokenLength).toBe(width);
+describe("how many characters a word has for Backspace", () => {
+  test.each(lengths)("%s", (line, length, inPowerShell = length) => {
+    for (const shell of [Shell.Bash, Shell.Zsh, Shell.Fish]) expect(parseCommand(line, shell).at(-1)?.tokenLength).toBe(length);
+    if (!line.includes("\\")) expect(parseCommand(line, Shell.Pwsh).at(-1)?.tokenLength).toBe(inPowerShell);
   });
 });

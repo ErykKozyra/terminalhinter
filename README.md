@@ -87,7 +87,8 @@ nushell and xonsh come from the upstream project and are not tested.
   cluster, for the `--context` and `-n` on the line. After `kubectl config use-context` the next list is the new
   cluster's.
 - **What you ran here:** typing the first word brings back whole commands you ran in this folder, and the ones
-  you ran elsewhere in the same repository. Lines that look like they hold a password or token are never stored.
+  you ran elsewhere in the same repository. Lines that look like they hold a password or token are never stored, and
+  neither are lines that start with a space.
 
 ### Moving around
 
@@ -100,8 +101,8 @@ nushell and xonsh come from the upstream project and are not tested.
 
 - **It learns what you use**, and Shift+Up / Shift+Down puts the list in your own order.
 - **Letters in order are enough.** `chkt` finds `checkout`.
-- **Right after a space nothing is selected**, so Enter just runs the command. A word you typed in full that no
-  entry starts with runs as typed too.
+- **Right after a space nothing is selected**, so Enter just runs the command. A command you typed in full runs as
+  typed too, also when longer names start with it (`ls`, `sh`).
 - **Enter can run at once:** `thint config set enterRuns true` makes Enter take the entry and run the line.
 
 ![The list after typing pnpm d](docs/preview.png)
@@ -276,7 +277,8 @@ lines; `thint init` moves the startup lines back to the top.
 **Something else.**
 Start a tab by hand with logging on, for example `thint -s zsh -V`, do what goes wrong, and attach
 `~/.local/share/terminalhinter/log/terminalhinter.log` (on Windows `~\.terminalhinter\log\terminalhinter.log`) to
-[an issue](https://github.com/ErykKozyra/terminalhinter/issues), with the output of `thint doctor`.
+[an issue](https://github.com/ErykKozyra/terminalhinter/issues), with the output of `thint doctor`. The log holds
+everything typed and shown in that tab, passwords too: type none while it is on, and read it before you attach it.
 
 ## Where things are kept
 

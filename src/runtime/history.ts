@@ -12,6 +12,7 @@ import path from "node:path";
 import { CommandToken } from "./parser.js";
 import { allResourcesPath } from "../utils/constants.js";
 import log from "../utils/log.js";
+import { appendPrivateFile, writePrivateFile } from "../utils/privateFile.js";
 
 type Use = { context: string; value: string; time: number };
 
@@ -73,7 +74,7 @@ export const loadHistory = async (): Promise<void> => {
     });
     if (lines.length > maxLines) {
       uses = uses.slice(-keptLinesAfterCompaction);
-      await fsAsync.writeFile(historyPath(), uses.map((u) => JSON.stringify({ c: u.context, v: u.value, t: u.time })).join("\n") + "\n");
+      writePrivateFile(historyPath(), uses.map((u) => JSON.stringify({ c: u.context, v: u.value, t: u.time })).join("\n") + "\n");
     }
   } catch {
     uses = [];
@@ -90,7 +91,10 @@ export const recordCommand = (tokens: CommandToken[], cwd: string, now = Date.no
     if (token == null || token.isOption || token.token.startsWith("-")) continue;
     const value = normalizeValue(token.token, cwd);
     if (value.length === 0) continue;
-    fresh.push({ context: contextOf(tokens.slice(0, i)), value, time: now });
+    const context = contextOf(tokens.slice(0, i));
+    fresh.push({ context, value, time: now });
+    // `npm run build` next to a folder called build: the script counts too, not only the folder of that name
+    if (value !== token.token && !/[/\\~]/.test(token.token)) fresh.push({ context, value: token.token, time: now });
   }
   if (fresh.length === 0) return;
   uses.push(...fresh);
@@ -99,10 +103,12 @@ export const recordCommand = (tokens: CommandToken[], cwd: string, now = Date.no
     scores.set(k, (scores.get(k) ?? 0) + ageWeight(0));
   }
   const lines = fresh.map((u) => JSON.stringify({ c: u.context, v: u.value, t: u.time })).join("\n") + "\n";
-  fsAsync
-    .mkdir(path.dirname(historyPath()), { recursive: true })
-    .then(() => fsAsync.appendFile(historyPath(), lines))
-    .catch((e) => log.debug({ msg: "could not save history", e: (e as Error).message }));
+  try {
+    fs.mkdirSync(path.dirname(historyPath()), { recursive: true });
+    appendPrivateFile(historyPath(), lines);
+  } catch (e) {
+    log.debug({ msg: "could not save history", e: (e as Error).message });
+  }
 };
 
 export const frecency = (context: string, value: string): number => (loaded || uses.length > 0 ? scores.get(key(context, value)) ?? 0 : 0);

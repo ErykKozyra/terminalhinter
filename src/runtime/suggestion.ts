@@ -9,7 +9,7 @@ import { getGeneratorQueryTerm } from "./generator.js";
 import { runTemplates } from "./template.js";
 import { Suggestion, SuggestionBlob } from "./model.js";
 import log from "../utils/log.js";
-import { escapePath } from "./utils.js";
+import { escapePath, escapeValue } from "./utils.js";
 import { addPathSeparator, endsWithPathSeparator, getPathDirname, removePathSeparator, Shell } from "../utils/shell.js";
 import { getConfig } from "../utils/config.js";
 import { contextOf, frecency } from "./history.js";
@@ -296,14 +296,13 @@ const generatorSuggestions = async (
     await Promise.all(
       generators.map(async (generator) =>
         filter<Fig.Suggestion>(
-          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => ({
-            ...suggestion,
-            priority: suggestion.priority ?? 60,
-            // a value with a space (a process name for killall) goes in quoted, or it would become several words
-            ...(suggestion.insertValue == null && typeof suggestion.name === "string" && /\s/.test(suggestion.name) && !getPathy(suggestion.type)
-              ? { insertValue: escapePath(suggestion.name, shell) }
-              : {}),
-          })),
+          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => {
+            const { name, insertValue, type } = suggestion;
+            // a value with a space (a process name for killall) would become several words, stash@{0} means something
+            // else to PowerShell
+            const typed = insertValue == null && typeof name === "string" && !getPathy(type) ? escapeValue(name, shell) : name;
+            return { ...suggestion, priority: suggestion.priority ?? 60, ...(typed !== name && typeof typed === "string" ? { insertValue: typed } : {}) };
+          }),
           filterStrategy,
           generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken),
           undefined,
@@ -381,9 +380,13 @@ const keepPathMatches = (suggestions: Suggestion[], partialToken: CommandToken |
   return suggestions.filter((s) => getPathy(s.type) || s.allNames.some((n) => n.toLowerCase().startsWith(typed)));
 };
 
-const removeAcceptedSuggestions = (suggestions: Suggestion[], acceptedTokens: CommandToken[]): Suggestion[] => {
+// What is on the line already is not offered again, except an option that takes a value: docker run -e A=1 -e B=2,
+// curl -H ... -H ... Until its name is typed again it waits behind the others.
+const removeAcceptedSuggestions = (suggestions: Suggestion[], acceptedTokens: CommandToken[], partialCmd: string | undefined): Suggestion[] => {
   const seen = new Set<string>(acceptedTokens.map((t) => t.token));
-  return suggestions.filter((s) => s.allNames.every((n) => !seen.has(n)));
+  const used = (s: Suggestion) => s.allNames.some((n) => seen.has(n));
+  const kept = suggestions.filter((s) => !used(s) || (s.name.startsWith("-") && s.args?.startsWith("<") === true));
+  return /[^-]/.test(partialCmd ?? "") ? kept : [...kept.filter((s) => !used(s)), ...kept.filter(used)];
 };
 
 // The first entry of a name keeps its place. thint's own entry wins over a spec's with the same name, wherever it
@@ -426,9 +429,9 @@ export const getSubcommandDrivenRecommendation = async (
   signal?: AbortSignal,
 ): Promise<SuggestionBlob | undefined> => {
   log.debug({ msg: "suggestion point", subcommand, persistentOptions, partialToken, argsDepleted, argsFromSubcommand, acceptedTokens, cwd });
-  if (argsDepleted && argsFromSubcommand) {
-    return;
-  }
+  // every argument is given: only options are left to offer (git push origin main --force)
+  const onlyOptions = argsDepleted && argsFromSubcommand;
+  if (onlyOptions && !partialToken?.isOption) return;
   let partialCmd = partialToken?.token;
   if (partialToken?.isPath) {
     partialCmd = partialToken.isPathComplete ? "" : path.basename(partialCmd ?? "");
@@ -439,11 +442,9 @@ export const getSubcommandDrivenRecommendation = async (
   const argLength = subcommand.args instanceof Array ? subcommand.args.length : subcommand.args ? 1 : 0;
   const allOptions = persistentOptions.concat(subcommand.options ?? []);
 
-  if (!argsFromSubcommand) {
-    suggestions.push(...subcommandSuggestions(subcommand.subcommands, subcommand.filterStrategy, partialCmd));
-    suggestions.push(...optionSuggestions(allOptions, acceptedTokens, subcommand.filterStrategy, partialCmd));
-  }
-  if (argLength != 0) {
+  if (!argsFromSubcommand) suggestions.push(...subcommandSuggestions(subcommand.subcommands, subcommand.filterStrategy, partialCmd));
+  if (!argsFromSubcommand || onlyOptions) suggestions.push(...optionSuggestions(allOptions, acceptedTokens, subcommand.filterStrategy, partialCmd));
+  if (argLength != 0 && !onlyOptions) {
     const activeArg = subcommand.args instanceof Array ? subcommand.args[0] : subcommand.args;
     const debounce = activeArg?.debounce === true;
     suggestions.push(...(await generatorSuggestions(activeArg?.generators, allTokens, activeArg?.filterStrategy, partialCmd, cwd, debounce, shell, signal)));
@@ -464,6 +465,7 @@ export const getSubcommandDrivenRecommendation = async (
                 shell,
               ),
               acceptedTokens,
+              partialCmd,
             ),
             allTokens,
           ),
@@ -519,6 +521,7 @@ export const getArgDrivenRecommendation = async (
                 shell,
               ),
               acceptedTokens,
+              partialCmd,
             ),
             allTokens,
           ),

@@ -9,6 +9,8 @@ import path from "node:path";
 
 import { closest } from "./util.js";
 import { listeningProcesses } from "./processes.js";
+import { escapePath, folderAtStart } from "../utils.js";
+import { Shell } from "../../utils/shell.js";
 
 export type Failure = { command: string; exitCode: number; output: string; cwd: string; shell?: string };
 
@@ -152,7 +154,9 @@ const rules: Rule[] = [
     if (words[0] !== "cd" || words.length !== 2 || !/no such file or directory|not a directory|does not exist|cannot find path/i.test(failure.output))
       return [];
     const target = words[1].replace(/\/+$/, "");
-    const parent = path.resolve(failure.cwd, path.dirname(target));
+    const shell = (failure.shell ?? Shell.Bash) as Shell;
+    const start = folderAtStart(path.dirname(target), shell);
+    const parent = start != null ? path.join(start.folder, path.dirname(target).slice(start.text.length)) : path.resolve(failure.cwd, path.dirname(target));
     let dirs: string[] = [];
     try {
       dirs = fs
@@ -169,7 +173,7 @@ const rules: Rule[] = [
     const dir = path.dirname(target);
     // `cd /us` has the root as its folder, which already ends in a slash
     const lead = dir === "." ? "" : /[/\\]$/.test(dir) ? dir : dir + "/";
-    return match ? [{ command: `cd ${lead}${match}/`, reason: `no folder "${typed}", there is ${match}` }] : [];
+    return match ? [{ command: `cd ${escapePath(`${lead}${match}/`, shell)}`, reason: `no folder "${typed}", there is ${match}` }] : [];
   },
   // EADDRINUSE / address already in use :3000 → kill what holds the port
   async ({ failure }) => {

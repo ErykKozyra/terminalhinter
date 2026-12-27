@@ -962,7 +962,7 @@ exports[`parseCommand [bash] 😁 1`] = `
     "complete": false,
     "isOption": false,
     "token": "😁",
-    "tokenLength": 2,
+    "tokenLength": 1,
   },
 ]
 `;
