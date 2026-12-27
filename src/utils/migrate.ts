@@ -18,7 +18,37 @@ const theirScript =
 // the first Fig versions wrapped their lines in #### FIG ENV VARIABLES #### ... #### END FIG ENV VARIABLES ####
 const oldFigStart = /^\s*####\s*FIG ENV VARIABLES\s*####\s*$/i;
 const oldFigEnd = /^\s*####\s*END FIG ENV VARIABLES\s*####\s*$/i;
-const theirInit = /^\s*(eval\s+"\$\((kiro-cli|q|fig|cw)\s+init\b[^)]*\)"|(kiro-cli|q|fig)\s+init\s+\S+\s+(pre|post)\s*\|\s*source)/;
+const theirInit = /^\s*(eval\s+"\$\((kiro-cli|q|fig|cw)\s+init\b[^)]*\)"|(kiro-cli|q|fig)\s+init\s+\S+\s+(pre|post)\s*\|\s*source)\s*;?\s*(#.*)?$/;
+
+// A line that does nothing but load a file: `source x`, `. x`, also with a test in front ([ -s x ] && source x). One that
+// does something else besides is yours, whatever it mentions.
+const word = `(?:"[^"]*"|'[^']*'|\\\\.|[^\\s;&|"'#\\\\])+`;
+const loadsFile = new RegExp(
+  `^\\s*(?:(?:\\[\\[?\\s.*?\\s\\]\\]?|test\\s[^;&|]+)\\s*(?:&&|;\\s*and\\b)\\s*)?(?:builtin\\s+)?(?:source|\\.)\\s+(${word})\\s*(?:\\|\\|\\s*(?:true|:)\\s*)?(?:#.*)?$`,
+);
+const isTheirs = (line: string): boolean => theirInit.test(line) || theirScript.test(line.match(loadsFile)?.[1] ?? "");
+const isNothing = (line: string): boolean => /^\s*(#.*)?$/.test(line);
+
+// if [ -f ~/.fig/shell/pre.sh ]; then / source ~/.fig/shell/pre.sh / fi: where the block that starts on this line ends,
+// when all it does is load their files. Without its middle, an `if` is an error that stops the whole file.
+const endOfTheirBlock = (lines: string[], start: number): number | undefined => {
+  const oneLine = lines[start].match(/^\s*if\s.*?;\s*then\s+(.*?);\s*fi\s*$/)?.[1];
+  if (oneLine != null) return isTheirs(oneLine) ? start : undefined;
+  if (!/^\s*if\s/.test(lines[start])) return;
+  let at = start + 1;
+  if (/^\s*then\s*$/.test(lines[at] ?? "")) at++;
+  let found = false;
+  for (; at < lines.length; at++) {
+    if (/^\s*(fi|end)\s*(#.*)?$/.test(lines[at])) return found ? at : undefined;
+    if (isTheirs(lines[at])) found = true;
+    else if (!isNothing(lines[at])) return;
+  }
+  return;
+};
+// the only thing in the branch of an `if` that has other branches
+const leavesHole = (lines: string[], at: number): boolean =>
+  /(\bthen|\belse|\bdo|\{|&&|\|\||\\)\s*$/.test(lines.slice(0, at).findLast((l) => !isNothing(l)) ?? "") &&
+  /^\s*(fi|else|elif|done|\}|end)\b/.test(lines.slice(at + 1).find((l) => !isNothing(l)) ?? "");
 
 export type Change = { file: string; removed: string[]; backup?: string };
 
@@ -38,37 +68,27 @@ export const shellFiles = (home = os.homedir()): string[] => {
 
 // the text without their lines, and the lines that were taken out
 export const withoutTheirLines = (text: string): { text: string; removed: string[] } => {
-  const lines = text.split("\n");
+  const raw = text.split("\n");
+  // a file saved on Windows ends its lines in \r: they are matched without it, and kept with it
+  const lines = raw.map((l) => l.replace(/\r$/, ""));
   const kept: string[] = [];
   const removed: string[] = [];
-  // a file saved on Windows ends its lines in \r: they are matched without it, and kept with it
-  const plain = (l: string | undefined) => (l ?? "").replace(/\r$/, "");
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const line = plain(raw);
-    if (oldFigStart.test(line)) {
-      const end = lines.findIndex((l, j) => j > i && oldFigEnd.test(plain(l)));
-      if (end !== -1) {
-        removed.push(...lines.slice(i, end + 1).map(plain));
-        i = end;
-        continue;
-      }
-    }
+    const line = lines[i];
     if (blockComment.test(line)) {
       removed.push(line);
-      // the line that loads their script right below the comment goes too
-      if (i + 1 < lines.length && (theirScript.test(plain(lines[i + 1])) || theirInit.test(plain(lines[i + 1])))) removed.push(plain(lines[++i]));
+      // right below their own comment comes the line that loads their script, however it is written
+      if (theirScript.test(lines[i + 1] ?? "") && !/^\s*(if|export|alias)\b/.test(lines[i + 1])) removed.push(lines[++i]);
       continue;
     }
-    if (theirScript.test(line) && /\b(source|\.|builtin source|eval)\b/.test(line)) {
-      removed.push(line);
+    const oldFig = oldFigStart.test(line) ? lines.findIndex((l, j) => j > i && oldFigEnd.test(l)) : -1;
+    const end = oldFig !== -1 ? oldFig : isTheirs(line) && !leavesHole(lines, i) ? i : endOfTheirBlock(lines, i);
+    if (end == null) {
+      kept.push(raw[i]);
       continue;
     }
-    if (theirInit.test(line)) {
-      removed.push(line);
-      continue;
-    }
-    kept.push(raw);
+    removed.push(...lines.slice(i, end + 1));
+    i = end;
   }
   // no run of empty lines where a block was
   return { text: kept.join("\n").replace(/(\r?\n){3,}/g, (run) => (run.includes("\r") ? "\r\n\r\n" : "\n\n")), removed };

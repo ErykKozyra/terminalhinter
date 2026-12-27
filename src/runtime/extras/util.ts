@@ -176,16 +176,26 @@ const secretShapes = [
   /\bhtpasswd\b.*\s-[a-zA-Z]*b/,
   /\bbearer\s+[\w.~+/-]{8,}/i,
   /\b\w+:\/\/[^\s/:@]+:[^\s/@]+@/, // https://user:pass@host
-  /\s-u\s*['"]?(?!\d+:\d+\b)[^\s:'"$)]+:\S+/, // curl -u admin:s3cr3t, not docker run -u 1000:1000 or --user $(id -u):$(id -g)
-  /\s--user[\s=]['"]?(?!\d+:\d+\b)[^\s:'"$]+:\S+/, // curl --user admin:s3cr3t, not docker run --user 1000:1000
+  // curl -u admin:s3cr3t and --user admin:s3cr3t. In docker run -u app:app it is a user and a group, there only a curl
+  // that runs in the container counts.
+  /^(?!.*\b(docker|docker-compose|podman|nerdctl)\b).*\s(-u\s*|--user[\s=])['"]?(?!\d+:\d+\b)[^\s:'"$)]+:\S+/,
+  /\b(curl|wget|https?|xh)\b.*\s(-u\s*|--user[\s=])['"]?[^\s:'"$)]+:\S+/,
   /\b(mysql|mysqldump|mariadb)\b.*\s-p\S/, // mysql -pHunter2
   /\b(docker|podman|helm|npm|buildah|oras|skopeo)\b[^|;&]*?\slogin\b.*\s(-p|--password)[\s=]?\S/, // helm registry login -p x
   /\bsshpass\b.*\s-p\s*\S/,
   /\b(un)?zip\b.*\s-P\s*\S/,
   /\bssh-keygen\b.*\s-N\s*['"]?[^\s'"]/,
   // aws configure set aws_secret_access_key x, git config github.token x
-  /\bconfig(ure)?\s+(set\s+)?(-\S+\s+)*[\w.:/-]*(secret|token|passw(or)?d|credential)[\w.:/-]*[\s=]+[^\s-]/i,
+  /\bconfig(ure)?\s+(set\s+)?(-\S+\s+)*[\w.:/-]*(secret|token|passw(or)?d)[\w.:/-]*[\s=]+[^\s-]/i,
   /\bconfigure\s+set\s+\S*access_key\S*\s+\S/i,
+  // set -gx API_TOKEN x in fish, $env:API_TOKEN = 'x' and $password = "x" in PowerShell
+  /\bset\s+(-\S+\s+)*\w*(token|secret|passw(or)?d|api_?key|access_?key|private_?key|credentials?)\w*\s+[^\s<>|&;-]/i,
+  /\$(env:)?\w*(token|secret|passw(or)?d|api_?key|access_?key|private_?key|credentials?)\w*\s*=\s*[^\s=]/i,
+  /\bConvertTo-SecureString\b.*\S/i,
+  // kubectl create secret generic x --from-literal=key=x, gh secret set KEY --body x, fly secrets set KEY=x
+  /--from-literal[\s=]\S+=\S/,
+  /\bsecrets?\s+(set|put|add|create)\b.*(\s(-b|--body|-v|--value)[\s=]?\S|\s\w+=\S)/i,
+  /--secret-string[\s=]\S/,
   /\b(echo|printf)\b.*\|.*(--password-stdin|\bsudo\b.*\s-S\b|\bchpasswd\b)/, // echo hunter2 | sudo -S ...
 ];
 
@@ -211,8 +221,8 @@ export const looksSecret = (command: string): boolean =>
   /(--?(token|password|passwd|passphrase|secret|api[-_]?key|auth)[= ]\S)|(\b[A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_KEY|CREDENTIALS?)(_[A-Z0-9]+)*=\S)/i.test(
     command,
   ) ||
-  // --pass x and --db-pass=x, but not ansible's --ask-pass
-  /(?<!ask)(?<!become)-pass[= ][^\s-]/i.test(command) ||
+  // --pass x and --db-pass=x, but not ansible's --ask-pass or the -pass 1 of ffmpeg
+  /(?<!ask)(?<!become)-pass[= ](?![123](\s|$))[^\s-]/i.test(command) ||
   // DB_PASS=x, MYSQL_PWD=x and pass=x; PWD= alone is the current folder
   /(^|[^A-Za-z0-9_])([A-Za-z0-9_]*_)?pass(_\w+)?=[^\s&]|\w_pwd=\S/i.test(command) ||
   command.split(/[\s"'=:@]+/).some(randomLooking);

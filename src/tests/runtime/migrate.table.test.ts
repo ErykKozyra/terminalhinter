@@ -93,6 +93,50 @@ const files: [string, string[], string[], string[]][] = [
     ["source ~/.config/shell/aliases.sh", "source ~/myconfig/shell/zshrc.zsh", "source ~/notes/my-kiro-cli-tips/profile.sh"],
   ],
   [
+    "a line of yours that mentions them stays",
+    [
+      "alias aq='~/projects/amazon-q/deploy.sh'",
+      "export PATH=$HOME/bin:$PATH; [ -s ~/.fig/shell/pre.sh ] && source ~/.fig/shell/pre.sh",
+      "# source ~/.fig/shell/pre.sh",
+    ],
+    [],
+    [
+      "alias aq='~/projects/amazon-q/deploy.sh'",
+      "export PATH=$HOME/bin:$PATH; [ -s ~/.fig/shell/pre.sh ] && source ~/.fig/shell/pre.sh",
+      "# source ~/.fig/shell/pre.sh",
+    ],
+  ],
+  [
+    "an if around their script goes whole",
+    ["if [ -f ~/.fig/shell/pre.sh ]; then", "  # Fig", "  source ~/.fig/shell/pre.sh", "fi", ...mine, "if test -f ~/.fig/fig.sh; then . ~/.fig/fig.sh; fi"],
+    ["if [ -f ~/.fig/shell/pre.sh ]; then", "  # Fig", "  source ~/.fig/shell/pre.sh", "fi", "if test -f ~/.fig/fig.sh; then . ~/.fig/fig.sh; fi"],
+    mine,
+  ],
+  [
+    "an if in fish goes whole",
+    ["if test -f ~/.fig/shell/config.fish.pre.fish", "  source ~/.fig/shell/config.fish.pre.fish", "end", "set -gx EDITOR vim"],
+    ["if test -f ~/.fig/shell/config.fish.pre.fish", "  source ~/.fig/shell/config.fish.pre.fish", "end"],
+    ["set -gx EDITOR vim"],
+  ],
+  [
+    "an if with something of yours in it stays whole",
+    ['if [ "$TERM" = xterm ]; then', "  source ~/.fig/shell/pre.sh", "else", "  export A=1", "fi"],
+    [],
+    ['if [ "$TERM" = xterm ]; then', "  source ~/.fig/shell/pre.sh", "else", "  export A=1", "fi"],
+  ],
+  [
+    "their line next to yours in an if goes alone",
+    ["if [ -n $A ]; then", "  export A=1", "  source ~/.fig/shell/pre.sh", "fi"],
+    ["  source ~/.fig/shell/pre.sh"],
+    ["if [ -n $A ]; then", "  export A=1", "fi"],
+  ],
+  [
+    "a path with an escaped space",
+    ["source ~/Library/Application\\ Support/amazon-q/shell/zshrc.pre.zsh || true", ...mine],
+    ["source ~/Library/Application\\ Support/amazon-q/shell/zshrc.pre.zsh || true"],
+    mine,
+  ],
+  [
     "terminalhinter's own lines stay",
     ['[[ -o interactive ]] && [[ -z "$ISTERM" ]] && exec thint -s zsh'],
     [],
