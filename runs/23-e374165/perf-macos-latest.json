@@ -1,0 +1,563 @@
+{
+  "when": "2026-12-27T14:45:28.930Z",
+  "platform": "darwin-arm64",
+  "cpus": 3,
+  "bin": "/Users/runner/work/terminalhinter/terminalhinter/pkg/terminalhinter-darwin-arm64",
+  "version": "1.3.1",
+  "budget": {
+    "p50": 15,
+    "p99": 50,
+    "tabExtra": 150,
+    "memoryGrowth": 0.2
+  },
+  "shells": {
+    "zsh": {
+      "path": "/bin/zsh",
+      "tabStart": {
+        "loadavg": 52.27,
+        "plain": {
+          "prompt": {
+            "n": 20,
+            "p50": 28.3,
+            "p95": 42.6,
+            "p99": 109.7,
+            "max": 109.7,
+            "mean": 34.6
+          },
+          "ready": {
+            "n": 20,
+            "p50": 31.9,
+            "p95": 45.3,
+            "p99": 416.9,
+            "max": 416.9,
+            "mean": 52.8
+          },
+          "typeaheadRuns": 1
+        },
+        "thint": {
+          "prompt": {
+            "n": 20,
+            "p50": 189.1,
+            "p95": 214.8,
+            "p99": 286.1,
+            "max": 286.1,
+            "mean": 192.8
+          },
+          "ready": {
+            "n": 20,
+            "p50": 198.5,
+            "p95": 224.7,
+            "p99": 608.8,
+            "max": 608.8,
+            "mean": 217.1
+          },
+          "typeaheadRuns": 1
+        },
+        "extraPromptMedian": 160.8,
+        "extraPromptP95": 172.2,
+        "extraReadyMedian": 166.6
+      },
+      "keys": {
+        "loadavg": [
+          48.4,
+          16.16
+        ],
+        "keys": 508,
+        "lines": 48,
+        "linesWithList": 48,
+        "echo": {
+          "n": 508,
+          "p50": 3.8,
+          "p95": 6.3,
+          "p99": 13,
+          "max": 39.4,
+          "mean": 3.8
+        },
+        "settle": {
+          "n": 508,
+          "p50": 4.4,
+          "p95": 26.2,
+          "p99": 54.8,
+          "max": 104.4,
+          "mean": 7.5
+        },
+        "slowest": [
+          {
+            "typed": "git ",
+            "ms": 104.4,
+            "load": 19.09
+          },
+          {
+            "typed": "git ",
+            "ms": 92.8,
+            "load": 16.16
+          },
+          {
+            "typed": "kill ",
+            "ms": 60.4,
+            "load": 17.48
+          },
+          {
+            "typed": "kill ",
+            "ms": 55.1,
+            "load": 42.8
+          },
+          {
+            "typed": "git checkout ",
+            "ms": 55.1,
+            "load": 19
+          },
+          {
+            "typed": "cd ",
+            "ms": 54.8,
+            "load": 37.62
+          },
+          {
+            "typed": "kill ",
+            "ms": 50.5,
+            "load": 32.29
+          },
+          {
+            "typed": "git checkout ",
+            "ms": 48.8,
+            "load": 37.62
+          },
+          {
+            "typed": "kill ",
+            "ms": 46.5,
+            "load": 25.38
+          },
+          {
+            "typed": "kill ",
+            "ms": 43.2,
+            "load": 20.66
+          }
+        ],
+        "thintTimings": {
+          "runtime.runGenerator": {
+            "count": 194,
+            "avg": 13.1,
+            "max": 49.9
+          },
+          "runtime.getSuggestions": {
+            "count": 546,
+            "avg": 3.22,
+            "max": 97.7
+          },
+          "pty.parseData": {
+            "count": 604,
+            "avg": 2.62,
+            "max": 31.1
+          },
+          "ui.render": {
+            "count": 1202,
+            "avg": 1.06,
+            "max": 26.9
+          },
+          "ui.ptyData": {
+            "count": 604,
+            "avg": 1.03,
+            "max": 21.4
+          },
+          "pty.getPatch": {
+            "count": 2047,
+            "avg": 0.25,
+            "max": 26.3
+          },
+          "commandManager.termSync": {
+            "count": 604,
+            "avg": 0.06,
+            "max": 0.8
+          },
+          "startup.beforeRender": {
+            "count": 1,
+            "avg": 22.38,
+            "max": 22.4
+          }
+        }
+      },
+      "blocked": {
+        "slow generator (sleep 3)": {
+          "loadavg": 15.03,
+          "echo": {
+            "n": 8,
+            "p50": 3.9,
+            "p95": 8.6,
+            "p99": 8.6,
+            "max": 8.6,
+            "mean": 4.7
+          },
+          "alive": true
+        },
+        "hanging generator": {
+          "loadavg": 15.03,
+          "echo": {
+            "n": 8,
+            "p50": 4.1,
+            "p95": 7.2,
+            "p99": 7.2,
+            "max": 7.2,
+            "mean": 4.9
+          },
+          "alive": true
+        },
+        "versions with no network": {
+          "loadavg": 15.03,
+          "echo": {
+            "n": 8,
+            "p50": 4,
+            "p95": 6.3,
+            "p99": 6.3,
+            "max": 6.3,
+            "mean": 4.5
+          },
+          "alive": true
+        },
+        "slow generator values arrive": true
+      },
+      "soak": {
+        "minutes": 20,
+        "keys": 16303,
+        "shellAlive": true,
+        "rssStartMb": 81,
+        "rssAfterWarmupMb": 122.9,
+        "rssEndMb": 126.9,
+        "growthAfterWarmup": 0.033,
+        "slopeMbPerHour": 18,
+        "samples": [
+          {
+            "minute": 0,
+            "rssMb": 81,
+            "loadavg": 14.22,
+            "keys": 0
+          },
+          {
+            "minute": 1,
+            "rssMb": 121.1,
+            "loadavg": 13.01,
+            "keys": 863
+          },
+          {
+            "minute": 2,
+            "rssMb": 102.1,
+            "loadavg": 13.61,
+            "keys": 1703
+          },
+          {
+            "minute": 3,
+            "rssMb": 123.4,
+            "loadavg": 30.67,
+            "keys": 2543
+          },
+          {
+            "minute": 4,
+            "rssMb": 121,
+            "loadavg": 15.29,
+            "keys": 3383
+          },
+          {
+            "minute": 5,
+            "rssMb": 107.6,
+            "loadavg": 6.84,
+            "keys": 4200
+          },
+          {
+            "minute": 6,
+            "rssMb": 121.1,
+            "loadavg": 4.13,
+            "keys": 5028
+          },
+          {
+            "minute": 7,
+            "rssMb": 122.9,
+            "loadavg": 2.27,
+            "keys": 5847
+          },
+          {
+            "minute": 8,
+            "rssMb": 125.7,
+            "loadavg": 1.46,
+            "keys": 6643
+          },
+          {
+            "minute": 9,
+            "rssMb": 126.2,
+            "loadavg": 1.67,
+            "keys": 7455
+          },
+          {
+            "minute": 10,
+            "rssMb": 126.2,
+            "loadavg": 1.26,
+            "keys": 8254
+          },
+          {
+            "minute": 11,
+            "rssMb": 126.6,
+            "loadavg": 1.46,
+            "keys": 9058
+          },
+          {
+            "minute": 12,
+            "rssMb": 126.6,
+            "loadavg": 1.38,
+            "keys": 9870
+          },
+          {
+            "minute": 13,
+            "rssMb": 126.7,
+            "loadavg": 1.24,
+            "keys": 10669
+          },
+          {
+            "minute": 14,
+            "rssMb": 126.7,
+            "loadavg": 1.49,
+            "keys": 11483
+          },
+          {
+            "minute": 15,
+            "rssMb": 126.7,
+            "loadavg": 0.95,
+            "keys": 12285
+          },
+          {
+            "minute": 16,
+            "rssMb": 126.7,
+            "loadavg": 0.85,
+            "keys": 13084
+          },
+          {
+            "minute": 17,
+            "rssMb": 126.8,
+            "loadavg": 1.31,
+            "keys": 13888
+          },
+          {
+            "minute": 18,
+            "rssMb": 126.9,
+            "loadavg": 1.04,
+            "keys": 14700
+          },
+          {
+            "minute": 19,
+            "rssMb": 126.9,
+            "loadavg": 0.88,
+            "keys": 15499
+          },
+          {
+            "minute": 20,
+            "rssMb": 126.9,
+            "loadavg": 0.71,
+            "keys": 16303
+          }
+        ]
+      }
+    },
+    "bash": {
+      "path": "/bin/bash",
+      "tabStart": {
+        "loadavg": 0.92,
+        "plain": {
+          "prompt": {
+            "n": 20,
+            "p50": 27.4,
+            "p95": 33,
+            "p99": 39.2,
+            "max": 39.2,
+            "mean": 27.6
+          },
+          "ready": {
+            "n": 20,
+            "p50": 31.9,
+            "p95": 36.6,
+            "p99": 352.2,
+            "max": 352.2,
+            "mean": 46.5
+          },
+          "typeaheadRuns": 1
+        },
+        "thint": {
+          "prompt": {
+            "n": 20,
+            "p50": 141.7,
+            "p95": 181.8,
+            "p99": 191.9,
+            "max": 191.9,
+            "mean": 146.7
+          },
+          "ready": {
+            "n": 20,
+            "p50": 148.2,
+            "p95": 199,
+            "p99": 500.4,
+            "max": 500.4,
+            "mean": 169.8
+          },
+          "typeaheadRuns": 1
+        },
+        "extraPromptMedian": 114.3,
+        "extraPromptP95": 148.8,
+        "extraReadyMedian": 116.3
+      },
+      "keys": {
+        "loadavg": [
+          1.01,
+          0.84
+        ],
+        "keys": 508,
+        "lines": 48,
+        "linesWithList": 48,
+        "echo": {
+          "n": 508,
+          "p50": 5.5,
+          "p95": 8,
+          "p99": 11,
+          "max": 18.1,
+          "mean": 5.6
+        },
+        "settle": {
+          "n": 508,
+          "p50": 6.9,
+          "p95": 24.9,
+          "p99": 55.7,
+          "max": 91.7,
+          "mean": 9.5
+        },
+        "slowest": [
+          {
+            "typed": "kill ",
+            "ms": 91.7,
+            "load": 0.93
+          },
+          {
+            "typed": "git ",
+            "ms": 74.7,
+            "load": 1.01
+          },
+          {
+            "typed": "git stash apply ",
+            "ms": 64.3,
+            "load": 0.93
+          },
+          {
+            "typed": "kill ",
+            "ms": 62.1,
+            "load": 1.01
+          },
+          {
+            "typed": "kill ",
+            "ms": 59.3,
+            "load": 0.95
+          },
+          {
+            "typed": "git checkout ",
+            "ms": 55.7,
+            "load": 0.86
+          },
+          {
+            "typed": "git checkout ",
+            "ms": 53.6,
+            "load": 0.99
+          },
+          {
+            "typed": "git checkout ",
+            "ms": 52.3,
+            "load": 0.94
+          },
+          {
+            "typed": "kill ",
+            "ms": 50.3,
+            "load": 0.84
+          },
+          {
+            "typed": "kill ",
+            "ms": 49.5,
+            "load": 0.89
+          }
+        ],
+        "thintTimings": {
+          "runtime.runGenerator": {
+            "count": 194,
+            "avg": 16.87,
+            "max": 76.1
+          },
+          "pty.parseData": {
+            "count": 608,
+            "avg": 3.54,
+            "max": 15
+          },
+          "ui.render": {
+            "count": 1206,
+            "avg": 1.64,
+            "max": 14.6
+          },
+          "runtime.getSuggestions": {
+            "count": 546,
+            "avg": 3.53,
+            "max": 83.4
+          },
+          "ui.ptyData": {
+            "count": 608,
+            "avg": 1.66,
+            "max": 14.2
+          },
+          "pty.getPatch": {
+            "count": 2047,
+            "avg": 0.42,
+            "max": 8.8
+          },
+          "commandManager.termSync": {
+            "count": 608,
+            "avg": 0.1,
+            "max": 5
+          },
+          "startup.beforeRender": {
+            "count": 1,
+            "avg": 13.24,
+            "max": 13.2
+          }
+        }
+      },
+      "blocked": {
+        "slow generator (sleep 3)": {
+          "loadavg": 0.93,
+          "echo": {
+            "n": 8,
+            "p50": 4.5,
+            "p95": 6.5,
+            "p99": 6.5,
+            "max": 6.5,
+            "mean": 4.8
+          },
+          "alive": true
+        },
+        "hanging generator": {
+          "loadavg": 0.93,
+          "echo": {
+            "n": 8,
+            "p50": 4.5,
+            "p95": 7.2,
+            "p99": 7.2,
+            "max": 7.2,
+            "mean": 4.9
+          },
+          "alive": true
+        },
+        "versions with no network": {
+          "loadavg": 0.86,
+          "echo": {
+            "n": 8,
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "max": 6,
+            "mean": 5.1
+          },
+          "alive": true
+        },
+        "slow generator values arrive": true
+      }
+    }
+  }
+}
